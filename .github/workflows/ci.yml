@@ -12,3 +12,54 @@ permissions:
 jobs:
   quality:
     uses: ./.github/workflows/quality.yml
+
+  build-artifacts:
+    name: build binary (${{ matrix.platform }})
+    needs: [quality]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+            binary: target/release/gemlatch.exe
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            binary: target/x86_64-unknown-linux-musl/release/gemlatch
+            target: x86_64-unknown-linux-musl
+          - os: macos-latest
+            platform: macos-aarch64
+            binary: target/aarch64-apple-darwin/release/gemlatch
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Install target toolchain
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
+          if [ -n "$TARGET" ]; then rustup target add "$TARGET"; fi
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Build release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ -n "$TARGET" ]; then
+            cargo build --release --locked --target "$TARGET"
+          else
+            cargo build --release --locked
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gemlatch-${{ matrix.platform }}
+          path: ${{ matrix.binary }}
+          if-no-files-found: error

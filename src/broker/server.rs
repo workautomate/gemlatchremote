@@ -20,7 +20,10 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use base64::{Engine, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use tempfile::NamedTempFile;
@@ -29,8 +32,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
 use crate::gemini_dom::{
-    DomSelectors, PageProbe, attach_files, ensure_ui_mode, ensure_web_model_candidates,
-    probe_page, read_last_reply, send_follow_up, send_prompt,
+    DomSelectors, PageProbe, attach_files, ensure_ui_mode, ensure_web_model_candidates, probe_page,
+    read_last_reply, send_follow_up, send_prompt,
 };
 
 use super::BrokerConfig;
@@ -87,7 +90,12 @@ impl BrokerState {
         map.clone()
     }
 
-    fn record_cooldown(&self, model: &str, retry_after_sec: u64, reason: Option<String>) -> BTreeMap<String, CooldownEntry> {
+    fn record_cooldown(
+        &self,
+        model: &str,
+        retry_after_sec: u64,
+        reason: Option<String>,
+    ) -> BTreeMap<String, CooldownEntry> {
         let now = unix_now();
         let mut map = self.cooldowns.lock().expect("cooldown lock poisoned");
         map.retain(|_, entry| entry.until_unix > now);
@@ -112,7 +120,11 @@ struct StagedAttachments {
 }
 
 impl StagedAttachments {
-    fn stage(state_dir: &Path, session_id: &str, items: &[AttachmentPayload]) -> Result<Self, (StatusCode, Json<BrokerErrorBody>)> {
+    fn stage(
+        state_dir: &Path,
+        session_id: &str,
+        items: &[AttachmentPayload],
+    ) -> Result<Self, (StatusCode, Json<BrokerErrorBody>)> {
         let dir = state_dir.join("attachments").join(session_id);
         fs::create_dir_all(&dir).map_err(|e| {
             broker_err(
@@ -185,7 +197,9 @@ impl Drop for StagedAttachments {
     }
 }
 
-pub async fn run_broker_server(config: BrokerConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn run_broker_server(
+    config: BrokerConfig,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     fs::create_dir_all(&config.state_dir)?;
     #[cfg(unix)]
     {
@@ -216,9 +230,15 @@ pub async fn run_broker_server(config: BrokerConfig) -> Result<(), Box<dyn std::
         .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
         .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
         .route("/broker/v1/sessions/{id}", delete(handle_release_session))
-        .route("/broker/v1/cooldowns", get(handle_get_cooldowns).post(handle_report_cooldown))
+        .route(
+            "/broker/v1/cooldowns",
+            get(handle_get_cooldowns).post(handle_report_cooldown),
+        )
         .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_bearer))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer,
+        ))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
@@ -350,7 +370,10 @@ async fn handle_acquire_session(
             return Err(broker_err(
                 StatusCode::CONFLICT,
                 "slot_busy",
-                format!("browser slot remained busy after waiting {}s", req.queue_wait_sec),
+                format!(
+                    "browser slot remained busy after waiting {}s",
+                    req.queue_wait_sec
+                ),
                 None,
             ));
         }
@@ -368,7 +391,10 @@ async fn handle_acquire_session(
             broker_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "cdp_unavailable",
-                format!("Chrome CDP on 127.0.0.1:{} unavailable: {e}", state.config.cdp_port),
+                format!(
+                    "Chrome CDP on 127.0.0.1:{} unavailable: {e}",
+                    state.config.cdp_port
+                ),
                 None,
             )
         })?;
@@ -454,22 +480,24 @@ async fn handle_acquire_session(
     }
     let mut active_model = probe.web_model.clone();
     if !req.web_model_candidates.is_empty() {
-        let observed = ensure_web_model_candidates(&cdp, &state.selectors, &req.web_model_candidates)
-            .await
-            .map_err(|e| {
-                broker_err(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "gate_mismatch",
-                    format!("web_model gate failed: {e}"),
-                    None,
-                )
-            })?;
+        let observed =
+            ensure_web_model_candidates(&cdp, &state.selectors, &req.web_model_candidates)
+                .await
+                .map_err(|e| {
+                    broker_err(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "gate_mismatch",
+                        format!("web_model gate failed: {e}"),
+                        None,
+                    )
+                })?;
         active_model = Some(observed);
     }
 
     // 6. Stage attachments (0600) -> attach via CDP -> automatically delete on scope exit.
     if !req.attachments.is_empty() {
-        let staged = StagedAttachments::stage(&state.config.state_dir, &session_id, &req.attachments)?;
+        let staged =
+            StagedAttachments::stage(&state.config.state_dir, &session_id, &req.attachments)?;
         attach_files(&cdp, &state.selectors, &staged.files)
             .await
             .map_err(|e| {
@@ -484,16 +512,21 @@ async fn handle_acquire_session(
     }
 
     // 7. Inject mention + trigger text into Gemini Web.
-    send_prompt(&cdp, &state.selectors, req.mention.as_deref(), &req.trigger_text)
-        .await
-        .map_err(|e| {
-            broker_err(
-                StatusCode::BAD_GATEWAY,
-                "send_failed",
-                format!("failed to send prompt to Gemini Web: {e}"),
-                None,
-            )
-        })?;
+    send_prompt(
+        &cdp,
+        &state.selectors,
+        req.mention.as_deref(),
+        &req.trigger_text,
+    )
+    .await
+    .map_err(|e| {
+        broker_err(
+            StatusCode::BAD_GATEWAY,
+            "send_failed",
+            format!("failed to send prompt to Gemini Web: {e}"),
+            None,
+        )
+    })?;
 
     let ttl_sec = req.ttl_sec.clamp(30, 3600);
     let expires_at_unix = unix_now().saturating_add(ttl_sec);
@@ -551,14 +584,16 @@ async fn handle_probe_session(
     };
 
     let cdp_guard = cdp.lock().await;
-    let probe = probe_page(&cdp_guard, &state.selectors).await.map_err(|e| {
-        broker_err(
-            StatusCode::BAD_GATEWAY,
-            "probe_failed",
-            format!("CDP probe failed: {e}"),
-            None,
-        )
-    })?;
+    let probe = probe_page(&cdp_guard, &state.selectors)
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::BAD_GATEWAY,
+                "probe_failed",
+                format!("CDP probe failed: {e}"),
+                None,
+            )
+        })?;
     let last_reply = if query.include_reply {
         read_last_reply(&cdp_guard, &state.selectors).await.ok()
     } else {
@@ -687,7 +722,8 @@ async fn wait_for_ready_or_block(
             || probe.login_redirect
             || probe.captcha_required
             || probe.rate_limited
-            || (probe.input_ready && (probe.ready_state.is_empty() || probe.ready_state == "complete"))
+            || (probe.input_ready
+                && (probe.ready_state.is_empty() || probe.ready_state == "complete"))
         {
             return Ok(probe);
         }
@@ -793,7 +829,9 @@ fn load_or_generate_token(path: &Path) -> io::Result<[u8; TOKEN_LENGTH]> {
         let raw = fs::read_to_string(path)?;
         let text = raw.trim_end_matches(['\r', '\n']);
         if text.len() != TOKEN_LENGTH {
-            return Err(io::Error::other("broker token must be 43-char URL-safe base64"));
+            return Err(io::Error::other(
+                "broker token must be 43-char URL-safe base64",
+            ));
         }
         let bytes = URL_SAFE_NO_PAD
             .decode(text)

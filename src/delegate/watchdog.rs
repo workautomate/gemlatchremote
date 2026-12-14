@@ -445,17 +445,42 @@ pub(super) async fn prepare_delegate(
     };
 
     super::worker::filter_models(&mut opts, health.redaction.is_some()).await?;
-    let targets = list_targets(opts.cdp_port, Duration::from_secs(3))
-        .await
-        .map_err(|err| {
+    let targets = if let Some(broker_url) = opts.broker_url.as_deref() {
+        let token = opts.broker_token.as_deref().ok_or_else(|| {
             DelegateError::new(
-                DelegateErrorKind::CdpUnavailable,
-                format!(
-                    "Chrome CDP on 127.0.0.1:{} unavailable ({err}). Launch Chrome with --remote-debugging-port={}",
-                    opts.cdp_port, opts.cdp_port
-                ),
+                DelegateErrorKind::LocalError,
+                "missing --broker-token (or GEMLATCH_BROKER_TOKEN / --broker-token-file)",
             )
         })?;
+        let client = crate::broker::BrokerClient::new(broker_url, token)
+            .map_err(super::browser_backend::map_broker_error)?;
+        let broker_health = client
+            .health(Duration::from_secs(5))
+            .await
+            .map_err(super::browser_backend::map_broker_error)?;
+        if !broker_health.cdp_reachable {
+            return Err(DelegateError::new(
+                DelegateErrorKind::CdpUnavailable,
+                format!(
+                    "remote Chrome broker at {broker_url} cannot reach Chrome CDP on 127.0.0.1:{}",
+                    broker_health.cdp_port
+                ),
+            ));
+        }
+        Vec::new()
+    } else {
+        list_targets(opts.cdp_port, Duration::from_secs(3))
+            .await
+            .map_err(|err| {
+                DelegateError::new(
+                    DelegateErrorKind::CdpUnavailable,
+                    format!(
+                        "Chrome CDP on 127.0.0.1:{} unavailable ({err}). Launch Chrome with --remote-debugging-port={}",
+                        opts.cdp_port, opts.cdp_port
+                    ),
+                )
+            })?
+    };
 
     let mode = if opts.continue_chat {
         "continue"
@@ -512,6 +537,9 @@ pub(super) async fn prepare_delegate(
 pub(super) async fn execute_prepared(
     prepared: PreparedDelegate,
 ) -> Result<DelegateReport, DelegateError> {
+    if prepared.opts.broker_url.is_some() {
+        return Box::pin(execute_prepared_remote(prepared)).await;
+    }
     let started = Instant::now();
     let PreparedDelegate {
         mut opts,
@@ -641,6 +669,397 @@ pub(super) async fn execute_prepared(
         &mut last_saved_url,
     ))
     .await?;
+
+    if opts.cross_review && report.status == TaskStatus::Completed {
+        let review = Box::pin(run_cross_review(&opts, &report, workspace_root.as_deref())).await;
+        let rejected = opts.fail_on_review_blocker
+            && (review.blocker_count > 0 || review.verdict.as_deref() == Some("CHANGES_REQUESTED"));
+        if review.status == exit_reason_for_code(EXIT_NEEDS_HUMAN) {
+            report.exit_code = EXIT_NEEDS_HUMAN;
+            report.exit_reason = review.status.clone();
+            report.action_required = review.summary.clone();
+        } else if rejected {
+            report.exit_code = EXIT_REVIEW_REJECTED;
+            report.exit_reason = "review_rejected".to_owned();
+        }
+        report.review = Some(review);
+        update_persisted_full_report(&mut report);
+    }
+
+    Ok(report)
+}
+
+fn build_trigger_prompt(
+    opts: &DelegateOptions,
+    task_id: &str,
+    attachment_count: usize,
+    redactor: &Redactor,
+) -> String {
+    let mut trigger = if opts.template.is_some_and(TaskTemplate::is_read_only) {
+        format!(
+            "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification. Use only read-only tools and wrap the result in your final assistant message with the nonce delimiters from the task instructions."
+        )
+    } else if opts.allow_text_sentinel {
+        format!(
+            "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished. If report_task_done is unavailable, end your final message with a single line: GEMLATCH_DONE: {{\"task_id\":\"{task_id}\",\"status\":\"completed\",\"summary\":\"...\"}}"
+        )
+    } else {
+        format!(
+            "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished."
+        )
+    };
+    if attachment_count > 0 {
+        trigger.push_str(&format!(
+            " Note: {attachment_count} file(s) are attached directly to this message; inspect them alongside the task instructions."
+        ));
+    }
+    redactor.redact(TextKind::Source, &trigger)
+}
+
+async fn execute_prepared_remote(
+    prepared: PreparedDelegate,
+) -> Result<DelegateReport, DelegateError> {
+    use crate::broker::{
+        AcquireSessionRequest, BlockedKind, BrokerClient, DEFAULT_QUEUE_WAIT_SEC,
+        DEFAULT_SESSION_TTL_SEC,
+    };
+    use super::browser_backend::{BrowserBackend, map_broker_error};
+
+    let started = Instant::now();
+    let PreparedDelegate {
+        mut opts,
+        submitted,
+        workspace_root,
+        validated_attachments,
+        redaction_policy,
+        ..
+    } = prepared;
+    let redactor = redaction_policy
+        .as_ref()
+        .map(WorkspaceInfoResponse::redactor)
+        .transpose()?
+        .unwrap_or_default();
+    opts.prompt = redactor.redact(TextKind::Source, &opts.prompt);
+    if let Some(path) = &submitted.report_path {
+        opts.report_path = Some(path.clone());
+    }
+    let task_id = submitted.task_id;
+    let broker_url = opts.broker_url.clone().unwrap_or_default();
+    let broker_token = opts.broker_token.clone().unwrap_or_default();
+    let client = BrokerClient::new(&broker_url, broker_token).map_err(map_broker_error)?;
+
+    let saved_session = if opts.continue_chat {
+        workspace_root.as_deref().and_then(load_session)
+    } else {
+        None
+    };
+    let trigger_text = build_trigger_prompt(&opts, &task_id, validated_attachments.len(), &redactor);
+    let client_id = opts
+        .client_id
+        .clone()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| "workstation".to_owned());
+
+    let req = AcquireSessionRequest {
+        client_id,
+        task_id: task_id.clone(),
+        mention: opts.mention.clone(),
+        trigger_text,
+        continue_chat: opts.continue_chat,
+        chat_url: saved_session.as_ref().map(|s| s.chat_url.clone()),
+        ui_mode: opts.ui_mode.clone(),
+        web_model_candidates: opts.web_model_candidates.clone(),
+        attachments: Vec::new(),
+        queue_wait_sec: DEFAULT_QUEUE_WAIT_SEC,
+        ttl_sec: opts.timeout_sec.clamp(60, DEFAULT_SESSION_TTL_SEC.max(opts.timeout_sec)),
+    };
+
+    let (mut backend, acquired) = match BrowserBackend::acquire_remote(
+        client,
+        req,
+        &validated_attachments,
+        Duration::from_secs(DEFAULT_QUEUE_WAIT_SEC.saturating_add(60)),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = cancel_remote(opts.port, &task_id, false).await;
+            return Err(err);
+        }
+    };
+
+    let mut current_url = acquired.chat_url.clone();
+    let mut web_meta = WebSessionMeta {
+        ui_mode: acquired.ui_mode.clone(),
+        web_model: acquired.web_model.clone(),
+    };
+    let baseline_replies = acquired.baseline_replies;
+
+    if let Some(blocked) = acquired.blocked {
+        let ctx = ReportContext {
+            task_id: &task_id,
+            started,
+            chat_url: Some(current_url),
+            web_meta: &web_meta,
+            requested_models: &opts.web_model_candidates,
+            envelope: None,
+            workspace_root: workspace_root.as_deref(),
+            report_path_override: opts.report_path.as_deref(),
+            redactor: &redactor,
+        };
+        let status = if blocked.kind == BlockedKind::RateLimited {
+            TaskStatus::RateLimited
+        } else {
+            TaskStatus::NeedsHuman
+        };
+        let _ = finalize_remote(
+            opts.port,
+            &task_id,
+            FinalizeRemoteInput {
+                approval_card: blocked.kind == BlockedKind::ApprovalCard,
+                ..FinalizeRemoteInput::new(status, &blocked.reason)
+            },
+        )
+        .await;
+        let report = if status == TaskStatus::RateLimited {
+            let mut r = build_final_report(&ctx, TaskStatus::RateLimited, None, Some(blocked.reason));
+            r.retry_after_sec = blocked.retry_after_sec;
+            r
+        } else {
+            build_human_report(&ctx, &blocked.reason, None)
+        };
+        backend.release(blocked.kind != BlockedKind::ApprovalCard).await;
+        return Ok(report);
+    }
+
+    let timeout = opts.timeout_sec.max(5);
+    let mut deadline =
+        AcceptanceDeadline::new(Instant::now(), crate::runtime_state::unix_now(), timeout);
+    let read_only = opts.template.is_some_and(TaskTemplate::is_read_only);
+    let mut stability = ReplyStability::default();
+    let mut last_seq = submitted.seq;
+    let mut last_envelope: Option<TaskEnvelope> = None;
+    let mut nudged = false;
+
+    let mut report = loop {
+        let iter_started = Instant::now();
+        let wait_path = format!(
+            "/local/tasks/{task_id}/wait?timeout_ms=2000&after_seq={last_seq}"
+        );
+        let wait_fut = observe_task(opts.port, &wait_path);
+        let probe_fut = backend.probe(false);
+
+        let (wait_res, probe_res) = tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                let _ = cancel_remote(opts.port, &task_id, true).await;
+                let ctx = ReportContext {
+                    task_id: &task_id,
+                    started,
+                    chat_url: Some(current_url),
+                    web_meta: &web_meta,
+                    requested_models: &opts.web_model_candidates,
+                    envelope: last_envelope.as_ref(),
+                    workspace_root: workspace_root.as_deref(),
+                    report_path_override: opts.report_path.as_deref(),
+                    redactor: &redactor,
+                };
+                backend.release(true).await;
+                return Ok(build_final_report(
+                    &ctx,
+                    TaskStatus::Cancelled,
+                    None,
+                    Some("Cancelled by Ctrl+C".into()),
+                ));
+            }
+            pair = async { tokio::join!(wait_fut, probe_fut) } => pair,
+        };
+
+        let task = match wait_res {
+            Ok(obs) => obs,
+            Err(err) => {
+                backend.release(true).await;
+                return Err(classify_http_error(&err, "Gateway observation failed"));
+            }
+        };
+        let env = task.value;
+        last_seq = env.seq;
+        if env.task.status.is_terminal() {
+            let status = env.task.status;
+            let reply = if has_partial_output(status) {
+                backend.probe(true).await.ok().and_then(|p| p.last_reply)
+            } else {
+                None
+            };
+            let ctx = ReportContext {
+                task_id: &task_id,
+                started,
+                chat_url: Some(current_url),
+                web_meta: &web_meta,
+                requested_models: &opts.web_model_candidates,
+                envelope: Some(&env),
+                workspace_root: workspace_root.as_deref(),
+                report_path_override: opts.report_path.as_deref(),
+                redactor: &redactor,
+            };
+            backend.release(false).await;
+            break build_final_report(&ctx, status, reply, None);
+        }
+
+        let now = Instant::now();
+        let effective_deadline = deadline.observe(
+            now,
+            crate::runtime_state::unix_now(),
+            &env.mcp_heartbeat,
+            env.task.acceptance_timeout_sec,
+            env.task.acceptance_commands.len(),
+        );
+        last_envelope = Some(env);
+        if now >= effective_deadline {
+            let reason = "Delegation exceeded its execution or bounded acceptance deadline";
+            let blockers = [reason.to_owned()];
+            let _ = finalize_remote(
+                opts.port,
+                &task_id,
+                FinalizeRemoteInput {
+                    blockers: &blockers,
+                    abort_inflight: true,
+                    ..FinalizeRemoteInput::new(TaskStatus::TimedOut, reason)
+                },
+            )
+            .await;
+            let reply = backend.probe(true).await.ok().and_then(|p| p.last_reply);
+            let ctx = ReportContext {
+                task_id: &task_id,
+                started,
+                chat_url: Some(current_url),
+                web_meta: &web_meta,
+                requested_models: &opts.web_model_candidates,
+                envelope: last_envelope.as_ref(),
+                workspace_root: workspace_root.as_deref(),
+                report_path_override: opts.report_path.as_deref(),
+                redactor: &redactor,
+            };
+            backend.release(true).await;
+            break build_final_report(&ctx, TaskStatus::TimedOut, reply, Some(reason.into()));
+        }
+
+        let probed = match probe_res {
+            Ok(p) => p,
+            Err(err) => {
+                let _ = cancel_remote(opts.port, &task_id, false).await;
+                backend.release(true).await;
+                return Err(err);
+            }
+        };
+        if !probed.probe.url.is_empty() {
+            current_url = probed.probe.url.clone();
+        }
+        if probed.probe.web_model.is_some() {
+            web_meta.web_model = probed.probe.web_model.clone();
+        }
+        if let Some(blocked) = probed.blocked {
+            let status = if blocked.kind == BlockedKind::RateLimited {
+                let model = web_meta
+                    .web_model
+                    .as_deref()
+                    .or_else(|| opts.web_model_candidates.first().map(String::as_str))
+                    .unwrap_or("*");
+                backend
+                    .report_rate_limit(
+                        model,
+                        blocked.retry_after_sec.unwrap_or(600),
+                        Some(blocked.reason.clone()),
+                    )
+                    .await;
+                TaskStatus::RateLimited
+            } else {
+                TaskStatus::NeedsHuman
+            };
+            let _ = finalize_remote(
+                opts.port,
+                &task_id,
+                FinalizeRemoteInput {
+                    approval_card: blocked.kind == BlockedKind::ApprovalCard,
+                    ..FinalizeRemoteInput::new(status, &blocked.reason)
+                },
+            )
+            .await;
+            let ctx = ReportContext {
+                task_id: &task_id,
+                started,
+                chat_url: Some(current_url),
+                web_meta: &web_meta,
+                requested_models: &opts.web_model_candidates,
+                envelope: last_envelope.as_ref(),
+                workspace_root: workspace_root.as_deref(),
+                report_path_override: opts.report_path.as_deref(),
+                redactor: &redactor,
+            };
+            let report = if status == TaskStatus::RateLimited {
+                let mut r =
+                    build_final_report(&ctx, TaskStatus::RateLimited, None, Some(blocked.reason));
+                r.retry_after_sec = blocked.retry_after_sec;
+                r
+            } else {
+                build_human_report(&ctx, &blocked.reason, None)
+            };
+            backend
+                .release(blocked.kind != BlockedKind::ApprovalCard)
+                .await;
+            break report;
+        }
+
+        let envelope = last_envelope.as_ref();
+        let heartbeat_active = envelope.is_some_and(|env| {
+            env.mcp_heartbeat.in_flight_calls > 0
+                || (!read_only && recent_activity(&env.mcp_heartbeat, Duration::from_secs(15)))
+        });
+        let has_new_reply = probed.probe.reply_count > baseline_replies
+            && (read_only || probed.probe.last_reply_len > 0);
+        if !stability.observe(&probed.probe, has_new_reply, heartbeat_active) {
+            sleep_remainder(iter_started, Duration::from_millis(500)).await;
+            continue;
+        }
+
+        if read_only {
+            let nonce = envelope.and_then(|env| env.task.nonce.as_deref());
+            if let Some(nonce) = nonce
+                && let Ok(full_probe) = backend.probe(true).await
+                && let Some(reply) = full_probe.last_reply
+                && let Some(result) = extract_nonce_result(&reply, nonce)
+            {
+                let _ = finalize_remote(
+                    opts.port,
+                    &task_id,
+                    FinalizeRemoteInput::new(TaskStatus::Completed, &result),
+                )
+                .await;
+                let ctx = ReportContext {
+                    task_id: &task_id,
+                    started,
+                    chat_url: Some(current_url),
+                    web_meta: &web_meta,
+                    requested_models: &opts.web_model_candidates,
+                    envelope,
+                    workspace_root: workspace_root.as_deref(),
+                    report_path_override: opts.report_path.as_deref(),
+                    redactor: &redactor,
+                };
+                backend.release(false).await;
+                break build_final_report(&ctx, TaskStatus::Completed, Some(result), None);
+            }
+        } else if opts.nudge_once && !nudged {
+            nudged = true;
+            let reminder = format!(
+                "Reminder: please call `report_task_done` with task_id=\"{task_id}\" to finalize this task."
+            );
+            let _ = backend.nudge(&reminder).await;
+            stability.reset_idle();
+        }
+        sleep_remainder(iter_started, Duration::from_millis(500)).await;
+    };
 
     if opts.cross_review && report.status == TaskStatus::Completed {
         let review = Box::pin(run_cross_review(&opts, &report, workspace_root.as_deref())).await;
@@ -839,26 +1258,12 @@ impl DelegatePage<'_> {
         } else {
             opts.mention.as_deref()
         };
-        let mut trigger = if opts.template.is_some_and(TaskTemplate::is_read_only) {
-            format!(
-                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification. Use only read-only tools and wrap the result in your final assistant message with the nonce delimiters from the task instructions."
-            )
-        } else if opts.allow_text_sentinel {
-            format!(
-                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished. If report_task_done is unavailable, end your final message with a single line: GEMLATCH_DONE: {{\"task_id\":\"{task_id}\",\"status\":\"completed\",\"summary\":\"...\"}}"
-            )
-        } else {
-            format!(
-                "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished."
-            )
-        };
-        if !validated_attachments.is_empty() {
-            trigger.push_str(&format!(
-                " Note: {} file(s) are attached directly to this message; inspect them alongside the task instructions.",
-                validated_attachments.len()
-            ));
-        }
-        let trigger = self.redactor.redact(TextKind::Source, &trigger);
+        let trigger = build_trigger_prompt(
+            opts,
+            task_id,
+            validated_attachments.len(),
+            self.redactor,
+        );
         send_prompt(cdp, selectors, mention_to_use, &trigger)
             .await
             .map_err(|err| match err {

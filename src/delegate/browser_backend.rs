@@ -54,7 +54,10 @@ impl BrowserBackend {
                 let bytes = fs::read(path).map_err(|e| {
                     DelegateError::new(
                         DelegateErrorKind::LocalError,
-                        format!("failed to read validated attachment {}: {e}", path.display()),
+                        format!(
+                            "failed to read validated attachment {}: {e}",
+                            path.display()
+                        ),
                     )
                 })?;
                 let filename = path
@@ -85,9 +88,9 @@ impl BrowserBackend {
     pub async fn probe(&mut self, include_reply: bool) -> Result<BackendProbe, DelegateError> {
         match self {
             Self::Local { cdp, selectors, .. } => {
-                let probe = probe_page(cdp, selectors)
-                    .await
-                    .map_err(|e| DelegateError::new(DelegateErrorKind::CdpUnavailable, e.to_string()))?;
+                let probe = probe_page(cdp, selectors).await.map_err(|e| {
+                    DelegateError::new(DelegateErrorKind::CdpUnavailable, e.to_string())
+                })?;
                 let last_reply = if include_reply {
                     read_last_reply(cdp, selectors).await.ok()
                 } else {
@@ -135,7 +138,12 @@ impl BrowserBackend {
         }
     }
 
-    pub async fn report_rate_limit(&self, model: &str, retry_after_sec: u64, reason: Option<String>) {
+    pub async fn report_rate_limit(
+        &self,
+        model: &str,
+        retry_after_sec: u64,
+        reason: Option<String>,
+    ) {
         if let Self::Remote { client, .. } = self {
             let _ = client
                 .report_cooldown(
@@ -168,7 +176,11 @@ impl BrowserBackend {
                 opened_new_tab,
             } => {
                 let _ = client
-                    .release_session(&session_id, close_if_opened && opened_new_tab, Duration::from_secs(5))
+                    .release_session(
+                        &session_id,
+                        close_if_opened && opened_new_tab,
+                        Duration::from_secs(5),
+                    )
                     .await;
             }
         }

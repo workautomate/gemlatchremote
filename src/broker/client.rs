@@ -75,12 +75,18 @@ impl BrokerClient {
         })
     }
 
-    pub async fn health(&self, timeout: Duration) -> Result<BrokerHealthResponse, BrokerClientError> {
+    pub async fn health(
+        &self,
+        timeout: Duration,
+    ) -> Result<BrokerHealthResponse, BrokerClientError> {
         self.request_json("GET", "/broker/v1/health", Option::<&()>::None, timeout)
             .await
     }
 
-    pub async fn cooldowns(&self, timeout: Duration) -> Result<CooldownsResponse, BrokerClientError> {
+    pub async fn cooldowns(
+        &self,
+        timeout: Duration,
+    ) -> Result<CooldownsResponse, BrokerClientError> {
         self.request_json("GET", "/broker/v1/cooldowns", Option::<&()>::None, timeout)
             .await
     }
@@ -274,9 +280,7 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
             let lower = name.trim().to_ascii_lowercase();
             if lower == "content-length" {
                 content_length = val.trim().parse::<usize>().ok();
-            } else if lower == "transfer-encoding"
-                && val.to_ascii_lowercase().contains("chunked")
-            {
+            } else if lower == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
                 is_chunked = true;
             }
         }
@@ -294,7 +298,9 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
             }
             body.extend_from_slice(&tmp[..n]);
             if body.len() > MAX_RESPONSE_BODY {
-                return Err(BrokerClientError::Protocol("response exceeds 16 MiB".into()));
+                return Err(BrokerClientError::Protocol(
+                    "response exceeds 16 MiB".into(),
+                ));
             }
         }
         let decoded = decode_chunked(&body)?;
@@ -303,7 +309,9 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
 
     if let Some(expected) = content_length {
         if expected > MAX_RESPONSE_BODY {
-            return Err(BrokerClientError::Protocol("response exceeds 16 MiB".into()));
+            return Err(BrokerClientError::Protocol(
+                "response exceeds 16 MiB".into(),
+            ));
         }
         while body.len() < expected {
             let n = stream.read(&mut tmp).await?;
@@ -321,7 +329,9 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
             }
             body.extend_from_slice(&tmp[..n]);
             if body.len() > MAX_RESPONSE_BODY {
-                return Err(BrokerClientError::Protocol("response exceeds 16 MiB".into()));
+                return Err(BrokerClientError::Protocol(
+                    "response exceeds 16 MiB".into(),
+                ));
             }
         }
     }
