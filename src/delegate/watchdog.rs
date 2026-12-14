@@ -719,11 +719,11 @@ fn build_trigger_prompt(
 async fn execute_prepared_remote(
     prepared: PreparedDelegate,
 ) -> Result<DelegateReport, DelegateError> {
+    use super::browser_backend::{BrowserBackend, map_broker_error};
     use crate::broker::{
         AcquireSessionRequest, BlockedKind, BrokerClient, DEFAULT_QUEUE_WAIT_SEC,
         DEFAULT_SESSION_TTL_SEC,
     };
-    use super::browser_backend::{BrowserBackend, map_broker_error};
 
     let started = Instant::now();
     let PreparedDelegate {
@@ -753,7 +753,8 @@ async fn execute_prepared_remote(
     } else {
         None
     };
-    let trigger_text = build_trigger_prompt(&opts, &task_id, validated_attachments.len(), &redactor);
+    let trigger_text =
+        build_trigger_prompt(&opts, &task_id, validated_attachments.len(), &redactor);
     let client_id = opts
         .client_id
         .clone()
@@ -772,7 +773,9 @@ async fn execute_prepared_remote(
         web_model_candidates: opts.web_model_candidates.clone(),
         attachments: Vec::new(),
         queue_wait_sec: DEFAULT_QUEUE_WAIT_SEC,
-        ttl_sec: opts.timeout_sec.clamp(60, DEFAULT_SESSION_TTL_SEC.max(opts.timeout_sec)),
+        ttl_sec: opts
+            .timeout_sec
+            .clamp(60, DEFAULT_SESSION_TTL_SEC.max(opts.timeout_sec)),
     };
 
     let (mut backend, acquired) = match BrowserBackend::acquire_remote(
@@ -824,13 +827,16 @@ async fn execute_prepared_remote(
         )
         .await;
         let report = if status == TaskStatus::RateLimited {
-            let mut r = build_final_report(&ctx, TaskStatus::RateLimited, None, Some(blocked.reason));
+            let mut r =
+                build_final_report(&ctx, TaskStatus::RateLimited, None, Some(blocked.reason));
             r.retry_after_sec = blocked.retry_after_sec;
             r
         } else {
-            build_human_report(&ctx, &blocked.reason, None)
+            build_human_report(&ctx, &blocked.reason, String::new())
         };
-        backend.release(blocked.kind != BlockedKind::ApprovalCard).await;
+        backend
+            .release(blocked.kind != BlockedKind::ApprovalCard)
+            .await;
         return Ok(report);
     }
 
@@ -845,9 +851,7 @@ async fn execute_prepared_remote(
 
     let mut report = loop {
         let iter_started = Instant::now();
-        let wait_path = format!(
-            "/local/tasks/{task_id}/wait?timeout_ms=2000&after_seq={last_seq}"
-        );
+        let wait_path = format!("/local/tasks/{task_id}/wait?timeout_ms=2000&after_seq={last_seq}");
         let wait_fut = observe_task(opts.port, &wait_path);
         let probe_fut = backend.probe(false);
 
@@ -1003,7 +1007,7 @@ async fn execute_prepared_remote(
                 r.retry_after_sec = blocked.retry_after_sec;
                 r
             } else {
-                build_human_report(&ctx, &blocked.reason, None)
+                build_human_report(&ctx, &blocked.reason, String::new())
             };
             backend
                 .release(blocked.kind != BlockedKind::ApprovalCard)
@@ -1048,7 +1052,12 @@ async fn execute_prepared_remote(
                     redactor: &redactor,
                 };
                 backend.release(false).await;
-                break build_final_report(&ctx, TaskStatus::Completed, Some(result), None);
+                break build_final_report(
+                    &ctx,
+                    TaskStatus::Completed,
+                    Some(result.to_owned()),
+                    None,
+                );
             }
         } else if opts.nudge_once && !nudged {
             nudged = true;
@@ -1258,12 +1267,8 @@ impl DelegatePage<'_> {
         } else {
             opts.mention.as_deref()
         };
-        let trigger = build_trigger_prompt(
-            opts,
-            task_id,
-            validated_attachments.len(),
-            self.redactor,
-        );
+        let trigger =
+            build_trigger_prompt(opts, task_id, validated_attachments.len(), self.redactor);
         send_prompt(cdp, selectors, mention_to_use, &trigger)
             .await
             .map_err(|err| match err {
