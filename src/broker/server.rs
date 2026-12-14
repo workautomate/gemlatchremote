@@ -1279,10 +1279,14 @@ mod tests {
         let trunc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trunc_addr = trunc_listener.local_addr().unwrap();
         let trunc_srv = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
             if let Ok((mut s, _)) = trunc_listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = s.read(&mut req_buf).await;
                 let _ = s
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"ok\":true}")
                     .await;
+                let _ = s.shutdown().await;
             }
         });
         let trunc_client = BrokerClient::new(&trunc_addr.to_string(), "tok").unwrap();
