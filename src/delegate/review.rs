@@ -259,6 +259,9 @@ pub(super) async fn run_cross_review(
         forbidden_paths: Vec::new(),
         managed: None,
         detach: false,
+        broker_url: primary_opts.broker_url.clone(),
+        broker_token: primary_opts.broker_token.clone(),
+        client_id: primary_opts.client_id.clone(),
         lease_owner: primary_opts
             .managed
             .as_ref()

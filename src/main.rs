@@ -270,6 +270,28 @@ async fn main() {
                     worker_pid: (!args.detach).then(std::process::id),
                 }
             });
+            let broker_url = args
+                .broker_url
+                .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let broker_token = args
+                .broker_token
+                .or_else(|| {
+                    args.broker_token_file.as_deref().and_then(|path| {
+                        std::fs::read_to_string(path)
+                            .ok()
+                            .map(|raw| raw.trim().to_owned())
+                    })
+                })
+                .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let client_id = args
+                .client_id
+                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let code = Box::pin(run_delegate(DelegateOptions {
                 prompt,
                 constraints: args.constraints,
@@ -309,6 +331,9 @@ async fn main() {
                 batch_index: None,
                 managed,
                 detach: args.detach,
+                broker_url,
+                broker_token,
+                client_id,
                 allowed_write_globs: args.allowed_write_globs,
                 forbidden_paths: args.forbidden_paths,
                 lease_owner: None,
@@ -400,6 +425,23 @@ async fn main() {
                 force: args.force,
             });
             std::process::exit(code);
+        }
+        Some(Commands::Broker(args)) => {
+            let config = gemlatch::broker::BrokerConfig {
+                bind: args.bind,
+                cdp_port: args.cdp_port,
+                token_file: args.token_file,
+                state_dir: args.state_dir,
+                selectors_path: args.selectors,
+                max_concurrency: args.max_concurrency,
+                default_ttl_sec: args.default_ttl_sec,
+                notify_webhook: args.notify_webhook,
+                novnc_url: args.novnc_url,
+            };
+            if let Err(error) = gemlatch::broker::run_broker_server(config).await {
+                eprintln!("gemlatch broker: {error}");
+                std::process::exit(1);
+            }
         }
         Some(Commands::Task { action }) => {
             let code = match action {

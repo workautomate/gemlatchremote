@@ -550,6 +550,9 @@ pub async fn run_delegate_batch(cli: BatchCliOptions) -> i32 {
             forbidden_paths: Vec::new(),
             managed: None,
             detach: false,
+            broker_url: None,
+            broker_token: None,
+            client_id: None,
             lease_owner: None,
         };
 

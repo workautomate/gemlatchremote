@@ -1,0 +1,850 @@
+//! Axum HTTP server for the dedicated Chrome CDP Broker (`gemlatch broker`).
+//!
+//! Runs exclusively on the Chrome host:
+//! - Listens on a private network address (`--bind <tailscale-ip>:3007`) with Bearer auth.
+//! - Talks to Chrome strictly over loopback (`127.0.0.1:<cdp_port>`).
+//! - Coordinates global FIFO slot leasing, cross-workstation model cooldowns,
+//!   ephemeral 0600 attachment staging, and orphan session TTL reclamation.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::http::{StatusCode, header::AUTHORIZATION};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use base64::{Engine, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
+use serde::Deserialize;
+use subtle::ConstantTimeEq;
+use tempfile::NamedTempFile;
+use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
+
+use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
+use crate::gemini_dom::{
+    DomSelectors, PageProbe, attach_files, ensure_ui_mode, ensure_web_model_candidates,
+    probe_page, read_last_reply, send_follow_up, send_prompt,
+};
+
+use super::BrokerConfig;
+use super::protocol::*;
+
+const TOKEN_LENGTH: usize = 43;
+const GEMINI_APP_URL: &str = "https://gemini.google.com/app";
+const REAPER_INTERVAL_SEC: u64 = 10;
+
+struct ActiveSession {
+    session_id: String,
+    client_id: String,
+    task_id: String,
+    mention: Option<String>,
+    target_id: String,
+    opened_new_tab: bool,
+    cdp: Arc<AsyncMutex<CdpClient>>,
+    ttl_sec: u64,
+    expires_at_unix: u64,
+    _permit: OwnedSemaphorePermit,
+}
+
+struct BrokerState {
+    config: BrokerConfig,
+    token: [u8; TOKEN_LENGTH],
+    selectors: DomSelectors,
+    slots: Arc<Semaphore>,
+    waiting_count: AtomicUsize,
+    sessions: AsyncMutex<HashMap<String, ActiveSession>>,
+    cooldowns: Mutex<BTreeMap<String, CooldownEntry>>,
+}
+
+impl BrokerState {
+    fn verify_bearer(&self, auth_header: Option<&str>) -> bool {
+        let Some(raw) = auth_header else {
+            return false;
+        };
+        let Some(candidate) = raw.strip_prefix("Bearer ").map(str::trim) else {
+            return false;
+        };
+        let mut received = [0u8; TOKEN_LENGTH];
+        for (idx, slot) in received.iter_mut().enumerate() {
+            *slot = candidate.as_bytes().get(idx).copied().unwrap_or(0);
+        }
+        let equal = received.ct_eq(&self.token);
+        let same_len = (candidate.len() as u64).ct_eq(&(TOKEN_LENGTH as u64));
+        bool::from(equal & same_len)
+    }
+
+    fn active_cooldowns(&self) -> BTreeMap<String, CooldownEntry> {
+        let now = unix_now();
+        let mut map = self.cooldowns.lock().expect("cooldown lock poisoned");
+        map.retain(|_, entry| entry.until_unix > now);
+        map.clone()
+    }
+
+    fn record_cooldown(&self, model: &str, retry_after_sec: u64, reason: Option<String>) -> BTreeMap<String, CooldownEntry> {
+        let now = unix_now();
+        let mut map = self.cooldowns.lock().expect("cooldown lock poisoned");
+        map.retain(|_, entry| entry.until_unix > now);
+        map.insert(
+            model.to_owned(),
+            CooldownEntry {
+                until_unix: now.saturating_add(retry_after_sec.max(1)),
+                reason,
+            },
+        );
+        let snapshot = map.clone();
+        drop(map);
+        let _ = persist_cooldowns(&self.config.state_dir, &snapshot);
+        snapshot
+    }
+}
+
+/// RAII guard for staged attachment files on the Chrome host (always removed on Drop).
+struct StagedAttachments {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+impl StagedAttachments {
+    fn stage(state_dir: &Path, session_id: &str, items: &[AttachmentPayload]) -> Result<Self, (StatusCode, Json<BrokerErrorBody>)> {
+        let dir = state_dir.join("attachments").join(session_id);
+        fs::create_dir_all(&dir).map_err(|e| {
+            broker_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "staging_error",
+                format!("failed to create attachment staging dir: {e}"),
+                None,
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+        let mut total_bytes = 0usize;
+        let mut files = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let safe_name = sanitize_filename(&item.filename, idx);
+            let decoded = STANDARD.decode(item.content_base64.trim()).map_err(|e| {
+                broker_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_attachment",
+                    format!("attachment '{}' is not valid base64: {e}", item.filename),
+                    None,
+                )
+            })?;
+            total_bytes = total_bytes.saturating_add(decoded.len());
+            if total_bytes > MAX_BROKER_ATTACHMENT_BYTES {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(broker_err(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "attachment_too_large",
+                    format!("total attachment bytes exceed {MAX_BROKER_ATTACHMENT_BYTES}"),
+                    None,
+                ));
+            }
+            let file_path = dir.join(safe_name);
+            let mut f = fs::File::create(&file_path).map_err(|e| {
+                let _ = fs::remove_dir_all(&dir);
+                broker_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "staging_error",
+                    format!("failed to stage attachment: {e}"),
+                    None,
+                )
+            })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            }
+            f.write_all(&decoded).map_err(|e| {
+                let _ = fs::remove_dir_all(&dir);
+                broker_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "staging_error",
+                    format!("failed to write staged attachment: {e}"),
+                    None,
+                )
+            })?;
+            files.push(file_path);
+        }
+        Ok(Self { dir, files })
+    }
+}
+
+impl Drop for StagedAttachments {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub async fn run_broker_server(config: BrokerConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    fs::create_dir_all(&config.state_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o700));
+    }
+    let token = load_or_generate_token(&config.token_file)?;
+    let selectors = DomSelectors::load_optional(config.selectors_path.as_deref())?;
+    let initial_cooldowns = load_cooldowns(&config.state_dir);
+    let max_concurrency = config.max_concurrency.max(1);
+
+    let state = Arc::new(BrokerState {
+        config: config.clone(),
+        token,
+        selectors,
+        slots: Arc::new(Semaphore::new(max_concurrency)),
+        waiting_count: AtomicUsize::new(0),
+        sessions: AsyncMutex::new(HashMap::new()),
+        cooldowns: Mutex::new(initial_cooldowns),
+    });
+
+    let shutdown = CancellationToken::new();
+    spawn_orphan_reaper(state.clone(), shutdown.clone());
+
+    let app = Router::new()
+        .route("/broker/v1/health", get(handle_health))
+        .route("/broker/v1/sessions", post(handle_acquire_session))
+        .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
+        .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
+        .route("/broker/v1/sessions/{id}", delete(handle_release_session))
+        .route("/broker/v1/cooldowns", get(handle_get_cooldowns).post(handle_report_cooldown))
+        .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_bearer))
+        .with_state(state);
+
+    let listener = tokio::net::TcpListener::bind(config.bind).await?;
+    let addr = listener.local_addr()?;
+    eprintln!(
+        "gemlatch broker listening on {addr}; cdp=127.0.0.1:{}; max_concurrency={max_concurrency}",
+        config.cdp_port
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            shutdown.cancel();
+        })
+        .await?;
+    Ok(())
+}
+
+async fn require_bearer(
+    State(state): State<Arc<BrokerState>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    let auth = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if !state.verify_bearer(auth) {
+        return Err(broker_err(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "missing or invalid Bearer token",
+            None,
+        ));
+    }
+    Ok(next.run(request).await)
+}
+
+async fn handle_health(State(state): State<Arc<BrokerState>>) -> Json<BrokerHealthResponse> {
+    let cdp_reachable = list_targets(state.config.cdp_port, Duration::from_secs(2))
+        .await
+        .is_ok();
+    let active_sessions = {
+        let guard = state.sessions.lock().await;
+        guard
+            .values()
+            .map(|s| ActiveSessionSummary {
+                session_id: s.session_id.clone(),
+                client_id: s.client_id.clone(),
+                task_id: s.task_id.clone(),
+                mention: s.mention.clone(),
+                expires_at_unix: s.expires_at_unix,
+            })
+            .collect()
+    };
+    Json(BrokerHealthResponse {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        cdp_port: state.config.cdp_port,
+        cdp_reachable,
+        max_concurrency: state.config.max_concurrency.max(1),
+        active_sessions,
+        queue_depth: state.waiting_count.load(Ordering::Relaxed),
+        cooldowns: state.active_cooldowns(),
+    })
+}
+
+async fn handle_get_cooldowns(State(state): State<Arc<BrokerState>>) -> Json<CooldownsResponse> {
+    Json(CooldownsResponse {
+        cooldowns: state.active_cooldowns(),
+    })
+}
+
+async fn handle_report_cooldown(
+    State(state): State<Arc<BrokerState>>,
+    Json(req): Json<ReportCooldownRequest>,
+) -> Json<CooldownsResponse> {
+    let cooldowns = state.record_cooldown(&req.model, req.retry_after_sec, req.reason);
+    Json(CooldownsResponse { cooldowns })
+}
+
+async fn handle_acquire_session(
+    State(state): State<Arc<BrokerState>>,
+    Json(req): Json<AcquireSessionRequest>,
+) -> Result<(StatusCode, Json<AcquireSessionResponse>), (StatusCode, Json<BrokerErrorBody>)> {
+    // 1. Check global model cooldowns before waiting for a browser slot.
+    let active_cd = state.active_cooldowns();
+    let now = unix_now();
+    if !req.web_model_candidates.is_empty() {
+        let mut available = Vec::new();
+        let mut min_retry: Option<u64> = None;
+        for cand in &req.web_model_candidates {
+            if let Some(entry) = active_cd.get(cand).or_else(|| active_cd.get("*"))
+                && entry.until_unix > now
+            {
+                let rem = entry.until_unix - now;
+                min_retry = Some(min_retry.map_or(rem, |cur| cur.min(rem)));
+            } else {
+                available.push(cand.clone());
+            }
+        }
+        if available.is_empty() {
+            return Err(broker_err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "all requested web models are in global broker cooldown",
+                min_retry,
+            ));
+        }
+    }
+
+    // 2. Acquire a browser slot from the global FIFO semaphore.
+    state.waiting_count.fetch_add(1, Ordering::Relaxed);
+    let wait_dur = Duration::from_secs(req.queue_wait_sec.clamp(1, 1800));
+    let permit_res = tokio::time::timeout(wait_dur, state.slots.clone().acquire_owned()).await;
+    state.waiting_count.fetch_sub(1, Ordering::Relaxed);
+
+    let permit = match permit_res {
+        Ok(Ok(p)) => p,
+        Ok(Err(_)) => {
+            return Err(broker_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "broker_shutting_down",
+                "broker semaphore closed",
+                None,
+            ));
+        }
+        Err(_) => {
+            return Err(broker_err(
+                StatusCode::CONFLICT,
+                "slot_busy",
+                format!("browser slot remained busy after waiting {}s", req.queue_wait_sec),
+                None,
+            ));
+        }
+    };
+
+    // 3. Open or reuse a Gemini Web tab via local loopback Chrome CDP.
+    let target_url = if req.continue_chat {
+        req.chat_url.as_deref().unwrap_or(GEMINI_APP_URL)
+    } else {
+        GEMINI_APP_URL
+    };
+    let target = open_tab(state.config.cdp_port, target_url, Duration::from_secs(5))
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cdp_unavailable",
+                format!("Chrome CDP on 127.0.0.1:{} unavailable: {e}", state.config.cdp_port),
+                None,
+            )
+        })?;
+    let opened_new_tab = true;
+    let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
+        let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+        return Err(broker_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cdp_unavailable",
+            "opened Chrome tab has no webSocketDebuggerUrl",
+            None,
+        ));
+    };
+    let _ = activate_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+    let cdp = CdpClient::connect(ws_url, Duration::from_secs(5))
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cdp_unavailable",
+                format!("CDP connect failed: {e}"),
+                None,
+            )
+        })?;
+    let _ = tokio::time::timeout(Duration::from_secs(2), cdp.bring_to_front()).await;
+
+    // 4. Wait briefly for Gemini Web input readiness and check human/rate-limit blocks.
+    let probe = wait_for_ready_or_block(&cdp, &state.selectors, Duration::from_secs(45))
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "dom_error",
+                format!("failed to probe Gemini Web page: {e}"),
+                None,
+            )
+        })?;
+
+    let session_id = generate_session_id();
+    if let Some(blocked) = classify_block(&probe, state.config.novnc_url.as_deref()) {
+        if blocked.kind == BlockedKind::RateLimited {
+            let model = probe
+                .web_model
+                .as_deref()
+                .or_else(|| req.web_model_candidates.first().map(String::as_str))
+                .unwrap_or("*");
+            state.record_cooldown(
+                model,
+                blocked.retry_after_sec.unwrap_or(600),
+                Some(blocked.reason.clone()),
+            );
+        }
+        let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+        return Ok((
+            StatusCode::OK,
+            Json(AcquireSessionResponse {
+                session_id,
+                target_id: target.id,
+                chat_url: probe.url,
+                opened_new_tab,
+                ui_mode: probe.ui_mode,
+                web_model: probe.web_model,
+                baseline_replies: probe.reply_count,
+                blocked: Some(blocked),
+            }),
+        ));
+    }
+
+    // 5. Apply optional UI mode & web model gates.
+    let mut active_ui_mode = probe.ui_mode.clone();
+    if let Some(expected_mode) = req.ui_mode.as_deref() {
+        let observed = ensure_ui_mode(&cdp, &state.selectors, expected_mode)
+            .await
+            .map_err(|e| {
+                broker_err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "gate_mismatch",
+                    format!("ui_mode gate failed: {e}"),
+                    None,
+                )
+            })?;
+        active_ui_mode = Some(observed);
+    }
+    let mut active_model = probe.web_model.clone();
+    if !req.web_model_candidates.is_empty() {
+        let observed = ensure_web_model_candidates(&cdp, &state.selectors, &req.web_model_candidates)
+            .await
+            .map_err(|e| {
+                broker_err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "gate_mismatch",
+                    format!("web_model gate failed: {e}"),
+                    None,
+                )
+            })?;
+        active_model = Some(observed);
+    }
+
+    // 6. Stage attachments (0600) -> attach via CDP -> automatically delete on scope exit.
+    if !req.attachments.is_empty() {
+        let staged = StagedAttachments::stage(&state.config.state_dir, &session_id, &req.attachments)?;
+        attach_files(&cdp, &state.selectors, &staged.files)
+            .await
+            .map_err(|e| {
+                broker_err(
+                    StatusCode::BAD_GATEWAY,
+                    "attachment_failed",
+                    format!("CDP attach_files failed: {e}"),
+                    None,
+                )
+            })?;
+        // `staged` drops here and removes the temporary directory immediately.
+    }
+
+    // 7. Inject mention + trigger text into Gemini Web.
+    send_prompt(&cdp, &state.selectors, req.mention.as_deref(), &req.trigger_text)
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::BAD_GATEWAY,
+                "send_failed",
+                format!("failed to send prompt to Gemini Web: {e}"),
+                None,
+            )
+        })?;
+
+    let ttl_sec = req.ttl_sec.clamp(30, 3600);
+    let expires_at_unix = unix_now().saturating_add(ttl_sec);
+    let response = AcquireSessionResponse {
+        session_id: session_id.clone(),
+        target_id: target.id.clone(),
+        chat_url: probe.url,
+        opened_new_tab,
+        ui_mode: active_ui_mode,
+        web_model: active_model,
+        baseline_replies: probe.reply_count,
+        blocked: None,
+    };
+
+    let active = ActiveSession {
+        session_id: session_id.clone(),
+        client_id: req.client_id,
+        task_id: req.task_id,
+        mention: req.mention,
+        target_id: target.id,
+        opened_new_tab,
+        cdp: Arc::new(AsyncMutex::new(cdp)),
+        ttl_sec,
+        expires_at_unix,
+        _permit: permit,
+    };
+    state.sessions.lock().await.insert(session_id, active);
+
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+#[derive(Deserialize)]
+struct ProbeQuery {
+    #[serde(default)]
+    include_reply: bool,
+}
+
+async fn handle_probe_session(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<ProbeQuery>,
+) -> Result<Json<ProbeSessionResponse>, (StatusCode, Json<BrokerErrorBody>)> {
+    let cdp = {
+        let mut guard = state.sessions.lock().await;
+        let Some(session) = guard.get_mut(&session_id) else {
+            return Err(broker_err(
+                StatusCode::NOT_FOUND,
+                "session_not_found",
+                format!("unknown or expired broker session '{session_id}'"),
+                None,
+            ));
+        };
+        session.expires_at_unix = unix_now().saturating_add(session.ttl_sec);
+        session.cdp.clone()
+    };
+
+    let cdp_guard = cdp.lock().await;
+    let probe = probe_page(&cdp_guard, &state.selectors).await.map_err(|e| {
+        broker_err(
+            StatusCode::BAD_GATEWAY,
+            "probe_failed",
+            format!("CDP probe failed: {e}"),
+            None,
+        )
+    })?;
+    let last_reply = if query.include_reply {
+        read_last_reply(&cdp_guard, &state.selectors).await.ok()
+    } else {
+        None
+    };
+    let blocked = classify_block(&probe, state.config.novnc_url.as_deref());
+    Ok(Json(ProbeSessionResponse {
+        session_id,
+        probe,
+        last_reply,
+        blocked,
+    }))
+}
+
+async fn handle_nudge_session(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(req): Json<NudgeSessionRequest>,
+) -> Result<Json<NudgeSessionResponse>, (StatusCode, Json<BrokerErrorBody>)> {
+    let cdp = {
+        let mut guard = state.sessions.lock().await;
+        let Some(session) = guard.get_mut(&session_id) else {
+            return Err(broker_err(
+                StatusCode::NOT_FOUND,
+                "session_not_found",
+                format!("unknown or expired broker session '{session_id}'"),
+                None,
+            ));
+        };
+        session.expires_at_unix = unix_now().saturating_add(session.ttl_sec);
+        session.cdp.clone()
+    };
+
+    let cdp_guard = cdp.lock().await;
+    send_follow_up(&cdp_guard, &state.selectors, &req.text)
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::BAD_GATEWAY,
+                "nudge_failed",
+                format!("CDP follow-up send failed: {e}"),
+                None,
+            )
+        })?;
+    Ok(Json(NudgeSessionResponse { ok: true }))
+}
+
+#[derive(Deserialize)]
+struct ReleaseQuery {
+    #[serde(default)]
+    close_tab: bool,
+}
+
+async fn handle_release_session(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<ReleaseQuery>,
+) -> Json<ReleaseSessionResponse> {
+    let removed = state.sessions.lock().await.remove(&session_id);
+    match removed {
+        Some(session) => {
+            let should_close = query.close_tab && session.opened_new_tab;
+            if should_close {
+                let _ = close_tab(
+                    state.config.cdp_port,
+                    &session.target_id,
+                    Duration::from_secs(2),
+                )
+                .await;
+            }
+            // Dropping `session` releases `_permit` immediately for the next queued workstation.
+            Json(ReleaseSessionResponse {
+                released: true,
+                closed_tab: should_close,
+            })
+        }
+        None => Json(ReleaseSessionResponse {
+            released: false,
+            closed_tab: false,
+        }),
+    }
+}
+
+fn spawn_orphan_reaper(state: Arc<BrokerState>, shutdown: CancellationToken) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(REAPER_INTERVAL_SEC));
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    let now = unix_now();
+                    let expired: Vec<ActiveSession> = {
+                        let mut guard = state.sessions.lock().await;
+                        let ids: Vec<String> = guard
+                            .iter()
+                            .filter(|(_, s)| s.expires_at_unix <= now)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
+                    };
+                    for session in expired {
+                        if session.opened_new_tab {
+                            let _ = close_tab(
+                                state.config.cdp_port,
+                                &session.target_id,
+                                Duration::from_secs(2),
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+async fn wait_for_ready_or_block(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    timeout: Duration,
+) -> Result<PageProbe, crate::gemini_dom::DomError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let probe = probe_page(cdp, selectors).await?;
+        if probe.approval_card_visible
+            || probe.login_redirect
+            || probe.captcha_required
+            || probe.rate_limited
+            || (probe.input_ready && (probe.ready_state.is_empty() || probe.ready_state == "complete"))
+        {
+            return Ok(probe);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(probe);
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+fn classify_block(probe: &PageProbe, novnc_url: Option<&str>) -> Option<BlockedInfo> {
+    let novnc = novnc_url.map(str::to_owned);
+    if probe.approval_card_visible {
+        Some(BlockedInfo {
+            kind: BlockedKind::ApprovalCard,
+            reason: "Gemini Web is showing an Allow/Deny approval card on the Chrome host.".into(),
+            retry_after_sec: None,
+            novnc_url: novnc,
+        })
+    } else if probe.login_redirect {
+        Some(BlockedInfo {
+            kind: BlockedKind::Login,
+            reason: "Chrome host redirected to Google login. Sign in and retry.".into(),
+            retry_after_sec: None,
+            novnc_url: novnc,
+        })
+    } else if probe.captcha_required {
+        Some(BlockedInfo {
+            kind: BlockedKind::Captcha,
+            reason: "Gemini Web displayed a CAPTCHA on the Chrome host.".into(),
+            retry_after_sec: None,
+            novnc_url: novnc,
+        })
+    } else if probe.rate_limited {
+        Some(BlockedInfo {
+            kind: BlockedKind::RateLimited,
+            reason: "Gemini Web reached the selected model's rate limit.".into(),
+            retry_after_sec: Some(probe.retry_after_sec.unwrap_or(600)),
+            novnc_url: None,
+        })
+    } else {
+        None
+    }
+}
+
+fn broker_err(
+    status: StatusCode,
+    error: &str,
+    message: impl Into<String>,
+    retry_after_sec: Option<u64>,
+) -> (StatusCode, Json<BrokerErrorBody>) {
+    (
+        status,
+        Json(BrokerErrorBody {
+            error: error.to_owned(),
+            message: message.into(),
+            retry_after_sec,
+        }),
+    )
+}
+
+fn sanitize_filename(raw: &str, idx: usize) -> String {
+    let base = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_start_matches('.');
+    if trimmed.is_empty() {
+        format!("file_{idx}.bin")
+    } else {
+        format!("{idx}_{trimmed}")
+    }
+}
+
+fn generate_session_id() -> String {
+    let mut bytes = [0u8; 12];
+    rand::fill(&mut bytes);
+    format!("brk_{}", URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn load_or_generate_token(path: &Path) -> io::Result<[u8; TOKEN_LENGTH]> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if !meta.file_type().is_file() {
+            return Err(io::Error::other("broker token_file must be a regular file"));
+        }
+        let raw = fs::read_to_string(path)?;
+        let text = raw.trim_end_matches(['\r', '\n']);
+        if text.len() != TOKEN_LENGTH {
+            return Err(io::Error::other("broker token must be 43-char URL-safe base64"));
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(text)
+            .map_err(|_| io::Error::other("invalid broker token encoding"))?;
+        if bytes.len() != 32 {
+            return Err(io::Error::other("broker token must decode to 32 bytes"));
+        }
+        return text
+            .as_bytes()
+            .try_into()
+            .map_err(|_| io::Error::other("invalid broker token length"));
+    }
+
+    let mut random = [0u8; 32];
+    rand::fill(&mut random);
+    let encoded = URL_SAFE_NO_PAD.encode(random);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    temp.write_all(encoded.as_bytes())?;
+    temp.write_all(b"\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
+    encoded
+        .as_bytes()
+        .try_into()
+        .map_err(|_| io::Error::other("generated token length mismatch"))
+}
+
+fn load_cooldowns(state_dir: &Path) -> BTreeMap<String, CooldownEntry> {
+    let path = state_dir.join("cooldowns.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn persist_cooldowns(state_dir: &Path, map: &BTreeMap<String, CooldownEntry>) -> io::Result<()> {
+    let path = state_dir.join("cooldowns.json");
+    let mut temp = NamedTempFile::new_in(state_dir)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), map).map_err(io::Error::other)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}

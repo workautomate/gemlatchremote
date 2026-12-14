@@ -1,6 +1,7 @@
 //! Orchestration for `gemlatch delegate` and `gemlatch task` subcommands.
 pub mod attach;
 mod batch;
+pub mod browser_backend;
 mod doctor;
 mod monitor;
 mod report;
@@ -288,6 +289,12 @@ pub struct DelegateOptions {
     pub forbidden_paths: Vec<String>,
     pub managed: Option<crate::runtime_state::ManagedTaskRequest>,
     pub detach: bool,
+    #[serde(default)]
+    pub broker_url: Option<String>,
+    #[serde(default)]
+    pub broker_token: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
     #[doc(hidden)]
     pub lease_owner: Option<String>,
 }

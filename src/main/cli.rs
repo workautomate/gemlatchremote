@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -120,6 +121,39 @@ pub(super) enum Commands {
     Doctor(DoctorArgs),
     /// Install a GemLatch delegation rule for Antigravity, Claude Code, or Cursor.
     InstallRule(InstallRuleArgs),
+    /// Run a dedicated remote Chrome CDP broker on the Chrome host.
+    Broker(BrokerArgs),
+}
+
+#[derive(Args)]
+pub(super) struct BrokerArgs {
+    /// Listen address for the broker (recommend a Tailscale/WireGuard/LAN IP).
+    #[arg(long, default_value = "127.0.0.1:3007")]
+    pub(super) bind: SocketAddr,
+    /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host.
+    #[arg(long, default_value_t = 9222)]
+    pub(super) cdp_port: u16,
+    /// Path to the 43-char 256-bit Bearer token file (auto-created with 0600 if missing).
+    #[arg(long, default_value = ".runtime/broker.token")]
+    pub(super) token_file: PathBuf,
+    /// Directory for persisted cooldowns and ephemeral attachment staging.
+    #[arg(long, default_value = ".runtime/broker")]
+    pub(super) state_dir: PathBuf,
+    /// Optional TOML file overriding built-in Gemini Web DOM selectors.
+    #[arg(long)]
+    pub(super) selectors: Option<PathBuf>,
+    /// Maximum concurrent browser sessions (default 1).
+    #[arg(long, default_value_t = 1)]
+    pub(super) max_concurrency: usize,
+    /// Default session lease TTL in seconds before orphan reclamation.
+    #[arg(long, default_value_t = 600)]
+    pub(super) default_ttl_sec: u64,
+    /// Optional webhook URL notified when human intervention is required.
+    #[arg(long)]
+    pub(super) notify_webhook: Option<String>,
+    /// Optional operator noVNC/RDP URL included in human-intervention alerts.
+    #[arg(long)]
+    pub(super) novnc_url: Option<String>,
 }
 
 #[derive(Args)]
@@ -270,6 +304,18 @@ pub(super) struct DelegateArgs {
     /// Local Chrome DevTools Protocol (CDP) port.
     #[arg(long, default_value_t = 9222)]
     pub(super) cdp_port: u16,
+    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    #[arg(long)]
+    pub(super) broker_url: Option<String>,
+    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    #[arg(long)]
+    pub(super) broker_token: Option<String>,
+    /// Path to a file containing the remote Chrome Broker Bearer token.
+    #[arg(long)]
+    pub(super) broker_token_file: Option<PathBuf>,
+    /// Logical workstation identifier sent to the remote Chrome Broker.
+    #[arg(long)]
+    pub(super) client_id: Option<String>,
     /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMLATCH_MENTION env).
     #[arg(long)]
     pub(super) mention: Option<String>,
