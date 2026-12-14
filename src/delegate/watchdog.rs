@@ -860,8 +860,7 @@ async fn execute_prepared_remote(
         )
         .await;
         let report = if status == TaskStatus::RateLimited {
-            let mut r =
-                build_final_report(&ctx, TaskStatus::RateLimited, None, Some(reason_text));
+            let mut r = build_final_report(&ctx, TaskStatus::RateLimited, None, Some(reason_text));
             r.retry_after_sec = blocked.retry_after_sec;
             r
         } else {
@@ -1133,13 +1132,9 @@ async fn execute_prepared_remote(
                     report_path_override: opts.report_path.as_deref(),
                     redactor: &redactor,
                 };
-                let report = build_nonce_report(
-                    &ctx,
-                    TaskStatus::CompletedUnreported,
-                    warning,
-                    Some(reply),
-                )
-                .report;
+                let report =
+                    build_nonce_report(&ctx, TaskStatus::CompletedUnreported, warning, Some(reply))
+                        .report;
                 let _ = finalize_remote(
                     opts.port,
                     &task_id,
@@ -1173,13 +1168,9 @@ async fn execute_prepared_remote(
                 report_path_override: opts.report_path.as_deref(),
                 redactor: &redactor,
             };
-            let report = build_nonce_report(
-                &ctx,
-                TaskStatus::CompletedUnreported,
-                warning,
-                Some(reply),
-            )
-            .report;
+            let report =
+                build_nonce_report(&ctx, TaskStatus::CompletedUnreported, warning, Some(reply))
+                    .report;
             let _ = finalize_remote(
                 opts.port,
                 &task_id,

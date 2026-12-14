@@ -570,7 +570,12 @@ async fn setup_session_on_tab(
                 Some(blocked.reason.clone()),
             );
         } else {
-            state.maybe_notify_block(&session_id, &req.client_id, req.mention.as_deref(), &blocked);
+            state.maybe_notify_block(
+                &session_id,
+                &req.client_id,
+                req.mention.as_deref(),
+                &blocked,
+            );
         }
         // Keep the tab open on ApprovalCard so the operator can approve in Chrome/noVNC.
         if opened_new_tab && blocked.kind != BlockedKind::ApprovalCard {
@@ -1281,7 +1286,10 @@ mod tests {
             }
         });
         let trunc_client = BrokerClient::new(&trunc_addr.to_string(), "tok").unwrap();
-        let trunc_err = trunc_client.health(Duration::from_secs(3)).await.unwrap_err();
+        let trunc_err = trunc_client
+            .health(Duration::from_secs(3))
+            .await
+            .unwrap_err();
         assert!(matches!(trunc_err, BrokerClientError::Protocol(_)));
         let _ = trunc_srv.await;
     }
