@@ -25,7 +25,7 @@ pub enum BrowserBackend {
         target_id: String,
         opened_new_tab: bool,
         cdp: CdpClient,
-        selectors: DomSelectors,
+        selectors: Box<DomSelectors>,
     },
     Remote {
         client: BrokerClient,

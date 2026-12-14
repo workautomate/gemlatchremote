@@ -1037,7 +1037,7 @@ async fn execute_prepared_remote(
                 let _ = finalize_remote(
                     opts.port,
                     &task_id,
-                    FinalizeRemoteInput::new(TaskStatus::Completed, &result),
+                    FinalizeRemoteInput::new(TaskStatus::Completed, result),
                 )
                 .await;
                 let ctx = ReportContext {
