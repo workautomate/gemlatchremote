@@ -400,12 +400,31 @@ async fn main() {
                 DoctorCliFormat::Text => DoctorFormat::Text,
                 DoctorCliFormat::Json => DoctorFormat::Json,
             };
+            let broker_url = args
+                .broker_url
+                .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let broker_token = args
+                .broker_token
+                .or_else(|| {
+                    args.broker_token_file.as_deref().and_then(|path| {
+                        std::fs::read_to_string(path)
+                            .ok()
+                            .map(|raw| raw.trim().to_owned())
+                    })
+                })
+                .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let code = Box::pin(run_doctor(DoctorOptions {
                 port: args.port,
                 cdp_port: args.cdp_port,
                 selectors_path: args.selectors,
                 format,
                 skip_cdp: args.skip_cdp,
+                broker_url,
+                broker_token,
             }))
             .await;
             std::process::exit(code);

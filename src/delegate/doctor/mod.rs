@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::http::uri::Authority;
 use serde::{Deserialize, Serialize};
 
+use crate::broker::{BrokerClient, BrokerHealthResponse};
 use crate::local_http::get_json;
 
 use super::session::HealthResponse;
@@ -26,6 +27,8 @@ pub struct DoctorOptions {
     pub selectors_path: Option<PathBuf>,
     pub format: DoctorFormat,
     pub skip_cdp: bool,
+    pub broker_url: Option<String>,
+    pub broker_token: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -67,6 +70,8 @@ struct DoctorReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     tunnel: Option<TunnelProbe>,
     cdp: Option<CdpProbeResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broker: Option<BrokerHealthResponse>,
     checks: Vec<DoctorCheck>,
     next_steps: Vec<String>,
 }
@@ -228,14 +233,39 @@ pub async fn run_doctor(opts: DoctorOptions) -> i32 {
     let gateway_ok = health_res
         .as_ref()
         .is_ok_and(|health| health.status == "ok");
-    let (tunnel_res, cdp_res) = tokio::join!(probe_local_tunnel(gateway_ok), async {
-        if opts.skip_cdp {
-            None
-        } else {
-            Some(probe_cdp_status(opts.cdp_port, opts.selectors_path.as_deref()).await)
+    let (tunnel_res, cdp_res, broker_res) = tokio::join!(
+        probe_local_tunnel(gateway_ok),
+        async {
+            if opts.skip_cdp || opts.broker_url.is_some() {
+                None
+            } else {
+                Some(probe_cdp_status(opts.cdp_port, opts.selectors_path.as_deref()).await)
+            }
+        },
+        async {
+            if opts.skip_cdp {
+                return None;
+            }
+            let url = opts.broker_url.as_deref()?;
+            let Some(token) = opts.broker_token.as_deref() else {
+                return Some(Err(
+                    "missing --broker-token (or GEMLATCH_BROKER_TOKEN / --broker-token-file)"
+                        .into(),
+                ));
+            };
+            let client = match BrokerClient::new(url, token) {
+                Ok(c) => c,
+                Err(err) => return Some(Err(err.to_string())),
+            };
+            Some(
+                client
+                    .health(Duration::from_secs(5))
+                    .await
+                    .map_err(|err| err.to_string()),
+            )
         }
-    });
-    let report = build_doctor_report(&opts, health_res, tunnel_res, cdp_res);
+    );
+    let report = build_doctor_report(&opts, health_res, tunnel_res, cdp_res, broker_res);
 
     match opts.format {
         DoctorFormat::Json => {

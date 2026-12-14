@@ -82,6 +82,8 @@ Windows 一键 PowerShell 脚本（`start.ps1` / `stop.ps1` / `rotate-key.ps1`�
 | [docs/setup.md](docs/setup.md) | 预编译包、源码构建、Windows 脚本、ngrok/cloudflared 隧道、Gemini 绑定步骤、测试与排障 |
 | [docs/reference.md](docs/reference.md) | 双模式架构、8 个默认与 4 个选配工具、`allowlist.toml` 与 `extra_read_roots`、密钥脱敏、写入围栏、比较并交换（CAS）、符号摘要与预检 |
 | [docs/delegate-guide.md](docs/delegate-guide.md) | Chrome 136 CDP 配置、`--ui-mode` 与 `--web-model` 门禁、验收、交叉审查、批量队列、`--isolate`、`--detach` 与 `wait`、退出码（含 `15`）和 `selectors.toml` |
+| [docs/remote-broker-guide.md](docs/remote-broker-guide.md) | **远程 Chrome Broker 使用说明**：专用 Chrome 服务器托管 CDP，任意开发机免装浏览器接入、统一 Caddy 反代、跨机附件与 `doctor` 诊断 |
+| [docs/remote-broker-design.md](docs/remote-broker-design.md) | 远程 Chrome Broker 架构设计文档与 `/broker/v1/*` 协议契约 |
 | [docs/internal/cdp-findings.md](docs/internal/cdp-findings.md) | 内部开发参考：Chrome CDP 协议契约与 Gemini Web DOM 选择器基线 |
 | [examples/README.md](examples/README.md) | 多语言 `allowlist` 变体、宿主 Agent 委派规则与派单脚本模板说明 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本发布历史与逐版变更记录 |

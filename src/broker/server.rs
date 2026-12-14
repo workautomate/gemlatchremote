@@ -886,3 +886,147 @@ fn persist_cooldowns(state_dir: &Path, map: &BTreeMap<String, CooldownEntry>) ->
     temp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{BrokerClient, BrokerClientError};
+    use crate::delegate::{DelegateErrorKind, browser_backend::map_broker_error};
+
+    fn test_broker_router(state_dir: &Path, token_file: &Path) -> (Router, String) {
+        let token_bytes = load_or_generate_token(token_file).unwrap();
+        let token_str = std::str::from_utf8(&token_bytes).unwrap().to_owned();
+        let config = BrokerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            cdp_port: 1, // unreachable loopback port for unit tests
+            token_file: token_file.to_path_buf(),
+            state_dir: state_dir.to_path_buf(),
+            selectors_path: None,
+            max_concurrency: 1,
+            default_ttl_sec: 60,
+            notify_webhook: None,
+            novnc_url: None,
+        };
+        let state = Arc::new(BrokerState {
+            config,
+            token: token_bytes,
+            selectors: DomSelectors::default(),
+            slots: Arc::new(Semaphore::new(1)),
+            waiting_count: AtomicUsize::new(0),
+            sessions: AsyncMutex::new(HashMap::new()),
+            cooldowns: Mutex::new(BTreeMap::new()),
+        });
+        let app = Router::new()
+            .route("/broker/v1/health", get(handle_health))
+            .route("/broker/v1/sessions", post(handle_acquire_session))
+            .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
+            .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
+            .route("/broker/v1/sessions/{id}", delete(handle_release_session))
+            .route(
+                "/broker/v1/cooldowns",
+                get(handle_get_cooldowns).post(handle_report_cooldown),
+            )
+            .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_bearer,
+            ))
+            .with_state(state);
+        (app, token_str)
+    }
+
+    #[tokio::test]
+    async fn bearer_auth_and_cooldown_rate_limit_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let (app, token) = test_broker_router(dir.path(), &token_file);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let bad_client = BrokerClient::new(&addr.to_string(), "wrong-token").unwrap();
+        let err = bad_client.health(Duration::from_secs(3)).await.unwrap_err();
+        assert!(matches!(
+            err,
+            BrokerClientError::HttpStatus { status: 401, .. }
+        ));
+        assert_eq!(map_broker_error(err).kind, DelegateErrorKind::LocalError);
+
+        let good_client = BrokerClient::new(&addr.to_string(), token).unwrap();
+        let health = good_client.health(Duration::from_secs(3)).await.unwrap();
+        assert!(health.ok);
+        assert_eq!(health.max_concurrency, 1);
+
+        let cd = good_client
+            .report_cooldown(
+                &ReportCooldownRequest {
+                    model: "Neon".into(),
+                    retry_after_sec: 120,
+                    reason: Some("test limit".into()),
+                },
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+        assert!(cd.cooldowns.contains_key("Neon"));
+
+        let acquire_err = good_client
+            .acquire_session(
+                &AcquireSessionRequest {
+                    client_id: "pc-test".into(),
+                    task_id: "task-1".into(),
+                    mention: Some("pc-test".into()),
+                    trigger_text: "hello".into(),
+                    continue_chat: false,
+                    chat_url: None,
+                    ui_mode: None,
+                    web_model_candidates: vec!["Neon".into()],
+                    attachments: Vec::new(),
+                    queue_wait_sec: 5,
+                    ttl_sec: 60,
+                },
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            acquire_err,
+            BrokerClientError::HttpStatus { status: 429, .. }
+        ));
+        let mapped = map_broker_error(acquire_err);
+        assert_eq!(mapped.kind, DelegateErrorKind::RateLimited);
+        assert!(mapped.retry_after_sec.is_some());
+
+        server.abort();
+    }
+
+    #[test]
+    fn staged_attachments_clean_up_on_drop_and_sanitize_filenames() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = AttachmentPayload {
+            filename: "../../etc/passwd?.png".into(),
+            content_base64: STANDARD.encode(b"hello-bytes"),
+        };
+        let staged_dir;
+        {
+            let staged = StagedAttachments::stage(dir.path(), "brk_test", &[payload]).unwrap();
+            assert_eq!(staged.files.len(), 1);
+            let fname = staged.files[0].file_name().unwrap().to_str().unwrap();
+            assert_eq!(fname, "0_passwd_.png");
+            assert_eq!(fs::read(&staged.files[0]).unwrap(), b"hello-bytes");
+            staged_dir = staged.dir.clone();
+            assert!(staged_dir.exists());
+        }
+        assert!(!staged_dir.exists());
+    }
+
+    #[test]
+    fn broker_client_rejects_invalid_urls() {
+        assert!(BrokerClient::new("", "tok").is_err());
+        assert!(BrokerClient::new("user:pass@host:3007", "tok").is_err());
+        assert!(BrokerClient::new("https://broker.internal:3007", "tok").is_err());
+        assert!(BrokerClient::new("broker.internal:3007", "tok").is_ok());
+    }
+}

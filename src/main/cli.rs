@@ -212,6 +212,15 @@ pub(super) struct DoctorArgs {
     /// Skip delegate and Chrome CDP checks (verify the Mode 1 gateway and tunnel).
     #[arg(long)]
     pub(super) skip_cdp: bool,
+    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    #[arg(long)]
+    pub(super) broker_url: Option<String>,
+    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    #[arg(long)]
+    pub(super) broker_token: Option<String>,
+    /// Path to a file containing the remote Chrome Broker Bearer token.
+    #[arg(long)]
+    pub(super) broker_token_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]

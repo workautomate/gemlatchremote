@@ -1,5 +1,6 @@
 use serde::Serialize;
 
+use crate::broker::BrokerHealthResponse;
 use crate::gemini_dom::PageProbe;
 
 use super::{
@@ -27,6 +28,7 @@ pub(super) fn build_doctor_report(
     health_res: Result<HealthResponse, String>,
     tunnel_res: Option<TunnelProbe>,
     cdp_res: Option<Result<CdpProbeResult, String>>,
+    broker_res: Option<Result<BrokerHealthResponse, String>>,
 ) -> DoctorReport {
     let gateway = gateway_check(opts.port, &health_res);
     let delegate = delegate_mode_check(
@@ -53,7 +55,11 @@ pub(super) fn build_doctor_report(
                 Some("Inspect /health recovery records. Retry rollback_last with the recorded snapshot ID; for retained worktrees preserve the raw artifacts and stop the identified worker before retrying recovery.".into())));
         }
     }
-    append_cdp_checks(&mut checks, opts, cdp_res.as_ref());
+    if opts.broker_url.is_some() && !opts.skip_cdp {
+        append_broker_checks(&mut checks, opts, broker_res.as_ref());
+    } else {
+        append_cdp_checks(&mut checks, opts, cdp_res.as_ref());
+    }
     let ok = !checks.iter().any(|c| c.status == Fail);
     let next_steps = checks
         .iter()
@@ -69,6 +75,7 @@ pub(super) fn build_doctor_report(
         gateway: health_res.ok(),
         tunnel: tunnel_res,
         cdp: cdp_res.and_then(Result::ok),
+        broker: broker_res.and_then(Result::ok),
         checks,
         next_steps,
     }
@@ -327,6 +334,80 @@ fn gemini_input_check(probe: &PageProbe, login_ok: bool) -> DoctorCheck {
     }
 }
 
+fn append_broker_checks(
+    checks: &mut Vec<DoctorCheck>,
+    opts: &DoctorOptions,
+    broker: Option<&Result<BrokerHealthResponse, String>>,
+) {
+    let url = opts.broker_url.as_deref().unwrap_or("<unknown>");
+    match broker {
+        Some(Ok(h)) => {
+            checks.push(check(
+                "remote_broker",
+                Pass,
+                format!(
+                    "reachable at {url} (version={}, active={}/{}, queued={}, cooldowns={})",
+                    h.version,
+                    h.active_sessions.len(),
+                    h.max_concurrency,
+                    h.queue_depth,
+                    h.cooldowns.len()
+                ),
+                None,
+            ));
+            if h.cdp_reachable {
+                checks.push(check(
+                    "remote_cdp",
+                    Pass,
+                    format!(
+                        "Chrome host loopback CDP 127.0.0.1:{} is reachable",
+                        h.cdp_port
+                    ),
+                    None,
+                ));
+            } else {
+                checks.push(check(
+                    "remote_cdp",
+                    Fail,
+                    format!(
+                        "Chrome host loopback CDP 127.0.0.1:{} is unreachable",
+                        h.cdp_port
+                    ),
+                    Some(format!(
+                        "Launch Chrome on the Chrome host with --remote-debugging-port={} and a dedicated --user-data-dir.",
+                        h.cdp_port
+                    )),
+                ));
+            }
+        }
+        Some(Err(err)) => {
+            checks.push(check(
+                "remote_broker",
+                Fail,
+                format!("cannot reach remote broker at {url}: {err}"),
+                Some(
+                    "Verify `gemlatch broker` is running on the Chrome host, network/Tailscale routing is active, and --broker-token matches broker.token."
+                        .into(),
+                ),
+            ));
+            checks.push(check(
+                "remote_cdp",
+                Skip,
+                "skipped because remote broker check failed",
+                None,
+            ));
+        }
+        None => {
+            checks.push(check(
+                "remote_broker",
+                Skip,
+                "remote broker was not probed",
+                None,
+            ));
+        }
+    }
+}
+
 fn append_cdp_checks(
     checks: &mut Vec<DoctorCheck>,
     opts: &DoctorOptions,
@@ -404,6 +485,8 @@ mod tests {
             selectors_path: None,
             format: DoctorFormat::Json,
             skip_cdp,
+            broker_url: None,
+            broker_token: None,
         }
     }
 
@@ -456,19 +539,19 @@ mod tests {
         ] {
             let mut health = healthy_gateway(false).unwrap();
             health.snapshot_recovery = Some(snapshot);
-            let report = build_doctor_report(&options(true), Ok(health), None, None);
+            let report = build_doctor_report(&options(true), Ok(health), None, None, None);
             assert!(!report.ok);
             assert_eq!(named_check(&report, "gateway").status, Pass);
             assert_eq!(named_check(&report, "recovery").status, Fail);
         }
         let mut health = healthy_gateway(false).unwrap();
         health.snapshot_recovery = Some(serde_json::json!({"pending": []}));
-        assert!(build_doctor_report(&options(true), Ok(health), None, None).ok);
+        assert!(build_doctor_report(&options(true), Ok(health), None, None, None).ok);
     }
 
     #[test]
     fn tunnel_absence_warns_without_failing_even_when_cdp_is_skipped() {
-        let report = build_doctor_report(&options(true), healthy_gateway(false), None, None);
+        let report = build_doctor_report(&options(true), healthy_gateway(false), None, None, None);
         assert!(report.ok);
         assert_eq!(named_check(&report, "gateway").status, Pass);
         let tunnel = named_check(&report, "tunnel");
@@ -499,7 +582,7 @@ mod tests {
             source: Some("ngrok_api".into()),
         };
         let report =
-            build_doctor_report(&options(true), healthy_gateway(false), Some(tunnel), None);
+            build_doctor_report(&options(true), healthy_gateway(false), Some(tunnel), None, None);
         assert!(report.ok);
         let check = named_check(&report, "tunnel");
         assert_eq!(check.status, Pass);
@@ -531,6 +614,7 @@ mod tests {
                 healthy_gateway(true),
                 None,
                 Some(Ok(ready_cdp(lang))),
+                None,
             );
             assert!(report.ok);
             let language = named_check(&report, "gemini_language");
@@ -564,6 +648,7 @@ mod tests {
             healthy_gateway(true),
             None,
             Some(Ok(unreachable)),
+            None,
         );
         assert!(!report.ok);
         assert_eq!(named_check(&report, "gemini_language").status, Skip);
@@ -583,10 +668,54 @@ mod tests {
         dom_error.probe = None;
         dom_error.error = Some("DOM error".into());
         for cdp in [Ok(tab_missing), Ok(dom_error), Err("CDP error".into())] {
-            let report =
-                build_doctor_report(&options(false), healthy_gateway(true), None, Some(cdp));
+            let report = build_doctor_report(
+                &options(false),
+                healthy_gateway(true),
+                None,
+                Some(cdp),
+                None,
+            );
             assert!(!report.ok);
             assert_eq!(named_check(&report, "gemini_language").status, Skip);
         }
+    }
+
+    #[test]
+    fn remote_broker_doctor_checks_pass_and_fail_properly() {
+        let mut opts = options(false);
+        opts.broker_url = Some("broker.internal:3007".into());
+        opts.broker_token = Some("dummy-token".into());
+
+        let healthy_broker = BrokerHealthResponse {
+            ok: true,
+            version: "0.6.7".into(),
+            cdp_port: 9222,
+            cdp_reachable: true,
+            max_concurrency: 1,
+            active_sessions: Vec::new(),
+            queue_depth: 0,
+            cooldowns: std::collections::BTreeMap::new(),
+        };
+        let report = build_doctor_report(
+            &opts,
+            healthy_gateway(true),
+            None,
+            None,
+            Some(Ok(healthy_broker)),
+        );
+        assert!(report.ok);
+        assert_eq!(named_check(&report, "remote_broker").status, Pass);
+        assert_eq!(named_check(&report, "remote_cdp").status, Pass);
+
+        let report_err = build_doctor_report(
+            &opts,
+            healthy_gateway(true),
+            None,
+            None,
+            Some(Err("connection refused".into())),
+        );
+        assert!(!report_err.ok);
+        assert_eq!(named_check(&report_err, "remote_broker").status, Fail);
+        assert_eq!(named_check(&report_err, "remote_cdp").status, Skip);
     }
 }
