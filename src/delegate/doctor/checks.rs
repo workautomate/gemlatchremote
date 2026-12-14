@@ -581,8 +581,13 @@ mod tests {
             public_origin: Some("https://test.ngrok-free.app".into()),
             source: Some("ngrok_api".into()),
         };
-        let report =
-            build_doctor_report(&options(true), healthy_gateway(false), Some(tunnel), None, None);
+        let report = build_doctor_report(
+            &options(true),
+            healthy_gateway(false),
+            Some(tunnel),
+            None,
+            None,
+        );
         assert!(report.ok);
         let check = named_check(&report, "tunnel");
         assert_eq!(check.status, Pass);
