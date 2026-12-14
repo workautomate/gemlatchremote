@@ -316,7 +316,10 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
         while body.len() < expected {
             let n = stream.read(&mut tmp).await?;
             if n == 0 {
-                break;
+                return Err(BrokerClientError::Protocol(format!(
+                    "truncated HTTP response body: expected {expected} bytes, got {}",
+                    body.len()
+                )));
             }
             body.extend_from_slice(&tmp[..n]);
         }

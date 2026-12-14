@@ -798,9 +798,42 @@ async fn execute_prepared_remote(
         ui_mode: acquired.ui_mode.clone(),
         web_model: acquired.web_model.clone(),
     };
-    let baseline_replies = acquired.baseline_replies;
+    let mut baseline_replies = acquired.baseline_replies;
+    let mut session_state = DelegateSession {
+        target_id: acquired.target_id.clone(),
+        chat_url: current_url.clone(),
+        mentioned_app: opts.mention.clone(),
+        ui_mode: web_meta.ui_mode.clone(),
+        web_model: web_meta.web_model.clone(),
+        updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+    };
+    let mut last_saved_url = if is_specific_gemini_chat_url(&session_state.chat_url) {
+        session_state.chat_url.clone()
+    } else {
+        String::new()
+    };
+
+    let format_blocked_reason = |blocked: &crate::broker::BlockedInfo| -> String {
+        match blocked
+            .novnc_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(url) => format!("{} (Chrome host: {url})", blocked.reason),
+            None => blocked.reason.clone(),
+        }
+    };
 
     if let Some(blocked) = acquired.blocked {
+        if matches!(blocked.kind, BlockedKind::ApprovalCard)
+            && opts.persist_session
+            && is_specific_gemini_chat_url(&current_url)
+            && let Some(root) = workspace_root.as_deref()
+        {
+            let _ = save_session(root, &session_state);
+        }
+        let reason_text = format_blocked_reason(&blocked);
         let ctx = ReportContext {
             task_id: &task_id,
             started,
@@ -822,22 +855,29 @@ async fn execute_prepared_remote(
             &task_id,
             FinalizeRemoteInput {
                 approval_card: blocked.kind == BlockedKind::ApprovalCard,
-                ..FinalizeRemoteInput::new(status, &blocked.reason)
+                ..FinalizeRemoteInput::new(status, &reason_text)
             },
         )
         .await;
         let report = if status == TaskStatus::RateLimited {
             let mut r =
-                build_final_report(&ctx, TaskStatus::RateLimited, None, Some(blocked.reason));
+                build_final_report(&ctx, TaskStatus::RateLimited, None, Some(reason_text));
             r.retry_after_sec = blocked.retry_after_sec;
             r
         } else {
-            build_human_report(&ctx, &blocked.reason, String::new())
+            build_human_report(&ctx, &reason_text, String::new())
         };
         backend
             .release(blocked.kind != BlockedKind::ApprovalCard)
             .await;
         return Ok(report);
+    }
+
+    if opts.persist_session
+        && is_specific_gemini_chat_url(&session_state.chat_url)
+        && let Some(root) = workspace_root.as_deref()
+    {
+        let _ = save_session(root, &session_state);
     }
 
     let timeout = opts.timeout_sec.max(5);
@@ -847,7 +887,8 @@ async fn execute_prepared_remote(
     let mut stability = ReplyStability::default();
     let mut last_seq = submitted.seq;
     let mut last_envelope: Option<TaskEnvelope> = None;
-    let mut nudged = false;
+    let mut saved_partial_reply: Option<String> = None;
+    let mut nudge_deadline: Option<Instant> = None;
 
     let mut report = loop {
         let iter_started = Instant::now();
@@ -959,11 +1000,19 @@ async fn execute_prepared_remote(
         };
         if !probed.probe.url.is_empty() {
             current_url = probed.probe.url.clone();
+            maybe_update_session_chat_url(
+                opts.persist_session,
+                workspace_root.as_deref(),
+                &mut session_state,
+                &mut last_saved_url,
+                &current_url,
+            );
         }
         if probed.probe.web_model.is_some() {
             web_meta.web_model = probed.probe.web_model.clone();
         }
         if let Some(blocked) = probed.blocked {
+            let reason_text = format_blocked_reason(&blocked);
             let status = if blocked.kind == BlockedKind::RateLimited {
                 let model = web_meta
                     .web_model
@@ -986,7 +1035,7 @@ async fn execute_prepared_remote(
                 &task_id,
                 FinalizeRemoteInput {
                     approval_card: blocked.kind == BlockedKind::ApprovalCard,
-                    ..FinalizeRemoteInput::new(status, &blocked.reason)
+                    ..FinalizeRemoteInput::new(status, &reason_text)
                 },
             )
             .await;
@@ -1003,11 +1052,19 @@ async fn execute_prepared_remote(
             };
             let report = if status == TaskStatus::RateLimited {
                 let mut r =
-                    build_final_report(&ctx, TaskStatus::RateLimited, None, Some(blocked.reason));
+                    build_final_report(&ctx, TaskStatus::RateLimited, None, Some(reason_text));
                 r.retry_after_sec = blocked.retry_after_sec;
                 r
             } else {
-                build_human_report(&ctx, &blocked.reason, String::new())
+                build_human_report(
+                    &ctx,
+                    &reason_text,
+                    available_reply(
+                        &probed.probe.last_reply_preview,
+                        saved_partial_reply.as_deref(),
+                    )
+                    .to_owned(),
+                )
             };
             backend
                 .release(blocked.kind != BlockedKind::ApprovalCard)
@@ -1028,18 +1085,20 @@ async fn execute_prepared_remote(
         }
 
         if read_only {
-            let nonce = envelope.and_then(|env| env.task.nonce.as_deref());
-            if let Some(nonce) = nonce
-                && let Ok(full_probe) = backend.probe(true).await
-                && let Some(reply) = full_probe.last_reply
-                && let Some(result) = extract_nonce_result(&reply, nonce)
-            {
-                let _ = finalize_remote(
-                    opts.port,
-                    &task_id,
-                    FinalizeRemoteInput::new(TaskStatus::Completed, result),
-                )
-                .await;
+            let Some(nonce) = envelope.and_then(|env| env.task.nonce.as_deref()) else {
+                sleep_remainder(iter_started, Duration::from_millis(500)).await;
+                continue;
+            };
+            let full_probe = match backend.probe(true).await {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = cancel_remote(opts.port, &task_id, false).await;
+                    backend.release(true).await;
+                    return Err(err);
+                }
+            };
+            let reply = full_probe.last_reply.unwrap_or_default();
+            if let Some(result) = extract_nonce_result(&reply, nonce) {
                 let ctx = ReportContext {
                     task_id: &task_id,
                     started,
@@ -1051,21 +1110,195 @@ async fn execute_prepared_remote(
                     report_path_override: opts.report_path.as_deref(),
                     redactor: &redactor,
                 };
+                let report = build_nonce_report(&ctx, TaskStatus::Completed, result, None).report;
+                let _ = finalize_remote(
+                    opts.port,
+                    &task_id,
+                    FinalizeRemoteInput::new(report.status, &report.summary),
+                )
+                .await;
                 backend.release(false).await;
-                break build_final_report(
-                    &ctx,
-                    TaskStatus::Completed,
-                    Some(result.to_owned()),
-                    None,
-                );
+                break report;
             }
-        } else if opts.nudge_once && !nudged {
-            nudged = true;
-            let reminder = format!(
-                "Reminder: please call `report_task_done` with task_id=\"{task_id}\" to finalize this task."
-            );
-            let _ = backend.nudge(&reminder).await;
+            if saved_partial_reply.is_some() {
+                let warning = "Gemini Web reply still lacks a valid nonce-delimited result after one follow-up.";
+                let ctx = ReportContext {
+                    task_id: &task_id,
+                    started,
+                    chat_url: Some(current_url),
+                    web_meta: &web_meta,
+                    requested_models: &opts.web_model_candidates,
+                    envelope,
+                    workspace_root: workspace_root.as_deref(),
+                    report_path_override: opts.report_path.as_deref(),
+                    redactor: &redactor,
+                };
+                let report = build_nonce_report(
+                    &ctx,
+                    TaskStatus::CompletedUnreported,
+                    warning,
+                    Some(reply),
+                )
+                .report;
+                let _ = finalize_remote(
+                    opts.port,
+                    &task_id,
+                    FinalizeRemoteInput {
+                        blockers: &report.blockers,
+                        risk_points: &report.risk_points,
+                        ..FinalizeRemoteInput::new(report.status, &report.summary)
+                    },
+                )
+                .await;
+                backend.release(false).await;
+                break report;
+            }
+            let (open, close) = result_delimiters(nonce);
+            let nudge = format!("Please resend the same result wrapped with {open} and {close}.");
+            if backend.nudge(&nudge).await.is_ok() {
+                saved_partial_reply = Some(reply);
+                baseline_replies = full_probe.probe.reply_count;
+                stability.reset_idle();
+                continue;
+            }
+            let warning = "Gemini Web reply lacks a valid nonce-delimited result and the follow-up could not be confirmed.";
+            let ctx = ReportContext {
+                task_id: &task_id,
+                started,
+                chat_url: Some(current_url),
+                web_meta: &web_meta,
+                requested_models: &opts.web_model_candidates,
+                envelope,
+                workspace_root: workspace_root.as_deref(),
+                report_path_override: opts.report_path.as_deref(),
+                redactor: &redactor,
+            };
+            let report = build_nonce_report(
+                &ctx,
+                TaskStatus::CompletedUnreported,
+                warning,
+                Some(reply),
+            )
+            .report;
+            let _ = finalize_remote(
+                opts.port,
+                &task_id,
+                FinalizeRemoteInput {
+                    blockers: &report.blockers,
+                    risk_points: &report.risk_points,
+                    ..FinalizeRemoteInput::new(report.status, &report.summary)
+                },
+            )
+            .await;
+            backend.release(false).await;
+            break report;
+        }
+
+        if opts.nudge_once && nudge_deadline.is_none() {
             stability.reset_idle();
+            nudge_deadline = Some(Instant::now() + Duration::from_secs(30));
+            let reminder = format!("Please call report_task_done for task_id=\"{task_id}\" now.");
+            let _ = backend.nudge(&reminder).await;
+            continue;
+        }
+
+        if nudge_deadline.is_none_or(|d| Instant::now() >= d) {
+            let reply = backend.probe(true).await.ok().and_then(|p| p.last_reply);
+            let git_stat = workspace_root
+                .as_deref()
+                .map(compute_git_diff_stat)
+                .unwrap_or_default();
+            let ctx = ReportContext {
+                task_id: &task_id,
+                started,
+                chat_url: Some(current_url),
+                web_meta: &web_meta,
+                requested_models: &opts.web_model_candidates,
+                envelope,
+                workspace_root: workspace_root.as_deref(),
+                report_path_override: opts.report_path.as_deref(),
+                redactor: &redactor,
+            };
+            if opts.allow_text_sentinel
+                && let Some(sentinel) = reply.as_deref().and_then(parse_sentinel)
+                && sentinel.task_id.as_deref() == Some(task_id.as_str())
+            {
+                let has_acceptance = !opts.acceptance_commands.is_empty()
+                    || envelope.is_some_and(|e| !e.task.acceptance_commands.is_empty());
+                let mut risk_points = sentinel.risk_points;
+                let mut blockers = sentinel.blockers;
+                let status = if has_acceptance && sentinel.status == ReportStatus::Completed {
+                    let reason = "跳过 report_task_done，服务端验收门未执行".to_owned();
+                    risk_points.push(reason.clone());
+                    blockers.push(reason);
+                    TaskStatus::CompletedUnreported
+                } else {
+                    sentinel.status.into()
+                };
+                let _ = finalize_remote(
+                    opts.port,
+                    &task_id,
+                    FinalizeRemoteInput {
+                        changed_files: &sentinel.changed_files,
+                        verification: sentinel.verification.as_deref(),
+                        blockers: &blockers,
+                        questions: &sentinel.questions,
+                        ..FinalizeRemoteInput::new(status, &sentinel.summary)
+                    },
+                )
+                .await;
+                backend.release(false).await;
+                break assemble_and_persist_reports(
+                    &ctx,
+                    status,
+                    ReportAssemblyInput {
+                        summary: sentinel.summary,
+                        changed_files: sentinel.changed_files,
+                        verification: sentinel.verification,
+                        git_stat,
+                        risk_points,
+                        questions: sentinel.questions,
+                        blockers,
+                        web_reply_excerpt: reply,
+                        action_required: None,
+                        allow_compact_excerpt: false,
+                    },
+                )
+                .report;
+            }
+            let looks_like_question = git_stat.trim().is_empty()
+                && reply
+                    .as_deref()
+                    .is_some_and(|text| text.trim_end().ends_with(['?', '？']));
+            let status = if looks_like_question {
+                TaskStatus::NeedsInput
+            } else {
+                TaskStatus::CompletedUnreported
+            };
+            let summary = if looks_like_question {
+                "Gemini Web asked a clarifying question; see web_reply_excerpt."
+            } else {
+                "Gemini Web finished without calling report_task_done; see web_reply_excerpt and git_diff_stat."
+            };
+            let _ = finalize_remote(
+                opts.port,
+                &task_id,
+                FinalizeRemoteInput::new(status, summary),
+            )
+            .await;
+            backend.release(false).await;
+            break assemble_and_persist_reports(
+                &ctx,
+                status,
+                ReportAssemblyInput {
+                    summary: summary.to_owned(),
+                    git_stat,
+                    web_reply_excerpt: reply,
+                    allow_compact_excerpt: true,
+                    ..Default::default()
+                },
+            )
+            .report;
         }
         sleep_remainder(iter_started, Duration::from_millis(500)).await;
     };

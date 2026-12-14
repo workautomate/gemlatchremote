@@ -111,6 +111,9 @@ pub struct BatchCliOptions {
     pub report_path: Option<PathBuf>,
     pub format: OutputFormat,
     pub selectors_path: Option<PathBuf>,
+    pub broker_url: Option<String>,
+    pub broker_token: Option<String>,
+    pub client_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -550,9 +553,9 @@ pub async fn run_delegate_batch(cli: BatchCliOptions) -> i32 {
             forbidden_paths: Vec::new(),
             managed: None,
             detach: false,
-            broker_url: None,
-            broker_token: None,
-            client_id: None,
+            broker_url: cli.broker_url.clone(),
+            broker_token: cli.broker_token.clone(),
+            client_id: cli.client_id.clone(),
             lease_owner: None,
         };
 

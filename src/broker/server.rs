@@ -6,7 +6,7 @@
 //! - Coordinates global FIFO slot leasing, cross-workstation model cooldowns,
 //!   ephemeral 0600 attachment staging, and orphan session TTL reclamation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -27,10 +27,13 @@ use base64::{
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use tempfile::NamedTempFile;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
+use crate::delegate::is_specific_gemini_chat_url;
 use crate::gemini_dom::{
     DomSelectors, PageProbe, attach_files, ensure_ui_mode, ensure_web_model_candidates, probe_page,
     read_last_reply, send_follow_up, send_prompt,
@@ -42,6 +45,25 @@ use super::protocol::*;
 const TOKEN_LENGTH: usize = 43;
 const GEMINI_APP_URL: &str = "https://gemini.google.com/app";
 const REAPER_INTERVAL_SEC: u64 = 10;
+const MAX_TRIGGER_BYTES: usize = 64 * 1024;
+const MAX_ATTACHMENTS_PER_SESSION: usize = 16;
+
+struct QueueWaitGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl QueueWaitGuard {
+    fn enter(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self { counter }
+    }
+}
+
+impl Drop for QueueWaitGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 struct ActiveSession {
     session_id: String,
@@ -61,9 +83,10 @@ struct BrokerState {
     token: [u8; TOKEN_LENGTH],
     selectors: DomSelectors,
     slots: Arc<Semaphore>,
-    waiting_count: AtomicUsize,
+    waiting_count: Arc<AtomicUsize>,
     sessions: AsyncMutex<HashMap<String, ActiveSession>>,
     cooldowns: Mutex<BTreeMap<String, CooldownEntry>>,
+    notified_blocks: Mutex<HashSet<String>>,
 }
 
 impl BrokerState {
@@ -111,6 +134,46 @@ impl BrokerState {
         let _ = persist_cooldowns(&self.config.state_dir, &snapshot);
         snapshot
     }
+
+    fn maybe_notify_block(
+        &self,
+        session_id: &str,
+        client_id: &str,
+        mention: Option<&str>,
+        blocked: &BlockedInfo,
+    ) {
+        let Some(webhook_url) = self.config.notify_webhook.clone() else {
+            return;
+        };
+        let dedup_key = format!("{session_id}:{:?}", blocked.kind);
+        {
+            let mut set = self
+                .notified_blocks
+                .lock()
+                .expect("notified_blocks lock poisoned");
+            if set.len() > 2048 {
+                set.clear();
+            }
+            if !set.insert(dedup_key) {
+                return;
+            }
+        }
+        let payload = serde_json::json!({
+            "event": "gemlatch_broker_blocked",
+            "session_id": session_id,
+            "client_id": client_id,
+            "mention": mention,
+            "kind": blocked.kind,
+            "reason": blocked.reason,
+            "novnc_url": blocked.novnc_url,
+            "retry_after_sec": blocked.retry_after_sec,
+            "timestamp_unix": unix_now(),
+        })
+        .to_string();
+        tokio::spawn(async move {
+            let _ = post_http_webhook(&webhook_url, &payload).await;
+        });
+    }
 }
 
 /// RAII guard for staged attachment files on the Chrome host (always removed on Drop).
@@ -144,6 +207,7 @@ impl StagedAttachments {
         for (idx, item) in items.iter().enumerate() {
             let safe_name = sanitize_filename(&item.filename, idx);
             let decoded = STANDARD.decode(item.content_base64.trim()).map_err(|e| {
+                let _ = fs::remove_dir_all(&dir);
                 broker_err(
                     StatusCode::BAD_REQUEST,
                     "invalid_attachment",
@@ -216,9 +280,10 @@ pub async fn run_broker_server(
         token,
         selectors,
         slots: Arc::new(Semaphore::new(max_concurrency)),
-        waiting_count: AtomicUsize::new(0),
+        waiting_count: Arc::new(AtomicUsize::new(0)),
         sessions: AsyncMutex::new(HashMap::new()),
         cooldowns: Mutex::new(initial_cooldowns),
+        notified_blocks: Mutex::new(HashSet::new()),
     });
 
     let shutdown = CancellationToken::new();
@@ -324,10 +389,27 @@ async fn handle_acquire_session(
     State(state): State<Arc<BrokerState>>,
     Json(req): Json<AcquireSessionRequest>,
 ) -> Result<(StatusCode, Json<AcquireSessionResponse>), (StatusCode, Json<BrokerErrorBody>)> {
+    if req.trigger_text.len() > MAX_TRIGGER_BYTES {
+        return Err(broker_err(
+            StatusCode::BAD_REQUEST,
+            "trigger_too_large",
+            format!("trigger_text exceeds {MAX_TRIGGER_BYTES} bytes"),
+            None,
+        ));
+    }
+    if req.attachments.len() > MAX_ATTACHMENTS_PER_SESSION {
+        return Err(broker_err(
+            StatusCode::BAD_REQUEST,
+            "too_many_attachments",
+            format!("attachments exceed maximum of {MAX_ATTACHMENTS_PER_SESSION}"),
+            None,
+        ));
+    }
+
     // 1. Check global model cooldowns before waiting for a browser slot.
     let active_cd = state.active_cooldowns();
     let now = unix_now();
-    if !req.web_model_candidates.is_empty() {
+    let effective_models = if !req.web_model_candidates.is_empty() {
         let mut available = Vec::new();
         let mut min_retry: Option<u64> = None;
         for cand in &req.web_model_candidates {
@@ -348,13 +430,17 @@ async fn handle_acquire_session(
                 min_retry,
             ));
         }
-    }
+        available
+    } else {
+        Vec::new()
+    };
 
-    // 2. Acquire a browser slot from the global FIFO semaphore.
-    state.waiting_count.fetch_add(1, Ordering::Relaxed);
-    let wait_dur = Duration::from_secs(req.queue_wait_sec.clamp(1, 1800));
-    let permit_res = tokio::time::timeout(wait_dur, state.slots.clone().acquire_owned()).await;
-    state.waiting_count.fetch_sub(1, Ordering::Relaxed);
+    // 2. Acquire a browser slot from the global FIFO semaphore (RAII guard prevents counter leak on disconnect).
+    let permit_res = {
+        let _wait_guard = QueueWaitGuard::enter(state.waiting_count.clone());
+        let wait_dur = Duration::from_secs(req.queue_wait_sec.clamp(1, 1800));
+        tokio::time::timeout(wait_dur, state.slots.clone().acquire_owned()).await
+    };
 
     let permit = match permit_res {
         Ok(Ok(p)) => p,
@@ -379,32 +465,69 @@ async fn handle_acquire_session(
         }
     };
 
-    // 3. Open or reuse a Gemini Web tab via local loopback Chrome CDP.
-    let target_url = if req.continue_chat {
+    // 3. Reuse an existing matching Gemini chat tab when continue_chat=true, otherwise open a fresh tab.
+    let requested_url = if req.continue_chat {
         req.chat_url.as_deref().unwrap_or(GEMINI_APP_URL)
     } else {
         GEMINI_APP_URL
     };
-    let target = open_tab(state.config.cdp_port, target_url, Duration::from_secs(5))
-        .await
-        .map_err(|e| {
-            broker_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "cdp_unavailable",
-                format!(
-                    "Chrome CDP on 127.0.0.1:{} unavailable: {e}",
-                    state.config.cdp_port
-                ),
-                None,
-            )
-        })?;
-    let opened_new_tab = true;
-    let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
+    let mut reused_target = None;
+    if req.continue_chat
+        && is_specific_gemini_chat_url(requested_url)
+        && let Ok(targets) = list_targets(state.config.cdp_port, Duration::from_secs(3)).await
+    {
+        reused_target = targets
+            .into_iter()
+            .find(|t| t.target_type == "page" && t.url == requested_url);
+    }
+    let (target, opened_new_tab) = match reused_target {
+        Some(existing) => (existing, false),
+        None => {
+            let opened = open_tab(state.config.cdp_port, requested_url, Duration::from_secs(5))
+                .await
+                .map_err(|e| {
+                    broker_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "cdp_unavailable",
+                        format!(
+                            "Chrome CDP on 127.0.0.1:{} unavailable: {e}",
+                            state.config.cdp_port
+                        ),
+                        None,
+                    )
+                })?;
+            (opened, true)
+        }
+    };
+
+    let setup_result = setup_session_on_tab(
+        &state,
+        &req,
+        &effective_models,
+        &target,
+        opened_new_tab,
+        permit,
+    )
+    .await;
+    if setup_result.is_err() && opened_new_tab {
         let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+    }
+    setup_result
+}
+
+async fn setup_session_on_tab(
+    state: &Arc<BrokerState>,
+    req: &AcquireSessionRequest,
+    effective_models: &[String],
+    target: &crate::cdp::CdpTarget,
+    opened_new_tab: bool,
+    permit: OwnedSemaphorePermit,
+) -> Result<(StatusCode, Json<AcquireSessionResponse>), (StatusCode, Json<BrokerErrorBody>)> {
+    let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
         return Err(broker_err(
             StatusCode::SERVICE_UNAVAILABLE,
             "cdp_unavailable",
-            "opened Chrome tab has no webSocketDebuggerUrl",
+            "selected Chrome tab has no webSocketDebuggerUrl",
             None,
         ));
     };
@@ -439,20 +562,25 @@ async fn handle_acquire_session(
             let model = probe
                 .web_model
                 .as_deref()
-                .or_else(|| req.web_model_candidates.first().map(String::as_str))
+                .or_else(|| effective_models.first().map(String::as_str))
                 .unwrap_or("*");
             state.record_cooldown(
                 model,
                 blocked.retry_after_sec.unwrap_or(600),
                 Some(blocked.reason.clone()),
             );
+        } else {
+            state.maybe_notify_block(&session_id, &req.client_id, req.mention.as_deref(), &blocked);
         }
-        let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+        // Keep the tab open on ApprovalCard so the operator can approve in Chrome/noVNC.
+        if opened_new_tab && blocked.kind != BlockedKind::ApprovalCard {
+            let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+        }
         return Ok((
             StatusCode::OK,
             Json(AcquireSessionResponse {
                 session_id,
-                target_id: target.id,
+                target_id: target.id.clone(),
                 chat_url: probe.url,
                 opened_new_tab,
                 ui_mode: probe.ui_mode,
@@ -463,7 +591,7 @@ async fn handle_acquire_session(
         ));
     }
 
-    // 5. Apply optional UI mode & web model gates.
+    // 5. Apply optional UI mode & filtered web model gates.
     let mut active_ui_mode = probe.ui_mode.clone();
     if let Some(expected_mode) = req.ui_mode.as_deref() {
         let observed = ensure_ui_mode(&cdp, &state.selectors, expected_mode)
@@ -479,18 +607,17 @@ async fn handle_acquire_session(
         active_ui_mode = Some(observed);
     }
     let mut active_model = probe.web_model.clone();
-    if !req.web_model_candidates.is_empty() {
-        let observed =
-            ensure_web_model_candidates(&cdp, &state.selectors, &req.web_model_candidates)
-                .await
-                .map_err(|e| {
-                    broker_err(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "gate_mismatch",
-                        format!("web_model gate failed: {e}"),
-                        None,
-                    )
-                })?;
+    if !effective_models.is_empty() {
+        let observed = ensure_web_model_candidates(&cdp, &state.selectors, effective_models)
+            .await
+            .map_err(|e| {
+                broker_err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "gate_mismatch",
+                    format!("web_model gate failed: {e}"),
+                    None,
+                )
+            })?;
         active_model = Some(observed);
     }
 
@@ -511,22 +638,23 @@ async fn handle_acquire_session(
         // `staged` drops here and removes the temporary directory immediately.
     }
 
-    // 7. Inject mention + trigger text into Gemini Web.
-    send_prompt(
-        &cdp,
-        &state.selectors,
-        req.mention.as_deref(),
-        &req.trigger_text,
-    )
-    .await
-    .map_err(|e| {
-        broker_err(
-            StatusCode::BAD_GATEWAY,
-            "send_failed",
-            format!("failed to send prompt to Gemini Web: {e}"),
-            None,
-        )
-    })?;
+    // 7. Inject mention (skipped when continuing an existing specific chat) + trigger text.
+    let skip_mention = req.continue_chat && is_specific_gemini_chat_url(&probe.url);
+    let mention_to_use = if skip_mention {
+        None
+    } else {
+        req.mention.as_deref()
+    };
+    send_prompt(&cdp, &state.selectors, mention_to_use, &req.trigger_text)
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::BAD_GATEWAY,
+                "send_failed",
+                format!("failed to send prompt to Gemini Web: {e}"),
+                None,
+            )
+        })?;
 
     let ttl_sec = req.ttl_sec.clamp(30, 3600);
     let expires_at_unix = unix_now().saturating_add(ttl_sec);
@@ -543,10 +671,10 @@ async fn handle_acquire_session(
 
     let active = ActiveSession {
         session_id: session_id.clone(),
-        client_id: req.client_id,
-        task_id: req.task_id,
-        mention: req.mention,
-        target_id: target.id,
+        client_id: req.client_id.clone(),
+        task_id: req.task_id.clone(),
+        mention: req.mention.clone(),
+        target_id: target.id.clone(),
         opened_new_tab,
         cdp: Arc::new(AsyncMutex::new(cdp)),
         ttl_sec,
@@ -569,7 +697,7 @@ async fn handle_probe_session(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<ProbeQuery>,
 ) -> Result<Json<ProbeSessionResponse>, (StatusCode, Json<BrokerErrorBody>)> {
-    let cdp = {
+    let (cdp, client_id, mention) = {
         let mut guard = state.sessions.lock().await;
         let Some(session) = guard.get_mut(&session_id) else {
             return Err(broker_err(
@@ -580,7 +708,11 @@ async fn handle_probe_session(
             ));
         };
         session.expires_at_unix = unix_now().saturating_add(session.ttl_sec);
-        session.cdp.clone()
+        (
+            session.cdp.clone(),
+            session.client_id.clone(),
+            session.mention.clone(),
+        )
     };
 
     let cdp_guard = cdp.lock().await;
@@ -600,6 +732,18 @@ async fn handle_probe_session(
         None
     };
     let blocked = classify_block(&probe, state.config.novnc_url.as_deref());
+    if let Some(info) = &blocked {
+        if info.kind == BlockedKind::RateLimited {
+            let model = probe.web_model.as_deref().unwrap_or("*");
+            state.record_cooldown(
+                model,
+                info.retry_after_sec.unwrap_or(600),
+                Some(info.reason.clone()),
+            );
+        } else {
+            state.maybe_notify_block(&session_id, &client_id, mention.as_deref(), info);
+        }
+    }
     Ok(Json(ProbeSessionResponse {
         session_id,
         probe,
@@ -887,6 +1031,36 @@ fn persist_cooldowns(state_dir: &Path, map: &BTreeMap<String, CooldownEntry>) ->
     Ok(())
 }
 
+/// Best-effort fire-and-forget HTTP POST JSON webhook (zero extra crates; supports http://host:port/path).
+async fn post_http_webhook(raw_url: &str, json_body: &str) -> io::Result<()> {
+    let trimmed = raw_url.trim();
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        return Ok(());
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Ok(());
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
+        None => (authority, 80),
+    };
+    let req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
+        json_body.len()
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut stream = TcpStream::connect((host, port)).await?;
+        stream.write_all(req.as_bytes()).await?;
+        stream.flush().await
+    })
+    .await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,9 +1086,10 @@ mod tests {
             token: token_bytes,
             selectors: DomSelectors::default(),
             slots: Arc::new(Semaphore::new(1)),
-            waiting_count: AtomicUsize::new(0),
+            waiting_count: Arc::new(AtomicUsize::new(0)),
             sessions: AsyncMutex::new(HashMap::new()),
             cooldowns: Mutex::new(BTreeMap::new()),
+            notified_blocks: Mutex::new(HashSet::new()),
         });
         let app = Router::new()
             .route("/broker/v1/health", get(handle_health))
@@ -1028,5 +1203,86 @@ mod tests {
         assert!(BrokerClient::new("user:pass@host:3007", "tok").is_err());
         assert!(BrokerClient::new("https://broker.internal:3007", "tok").is_err());
         assert!(BrokerClient::new("broker.internal:3007", "tok").is_ok());
+    }
+
+    #[test]
+    fn queue_wait_guard_always_decrements_on_drop() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        {
+            let _g1 = QueueWaitGuard::enter(counter.clone());
+            let _g2 = QueueWaitGuard::enter(counter.clone());
+            assert_eq!(counter.load(Ordering::Relaxed), 2);
+        }
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn staged_attachments_cleans_up_dir_on_invalid_base64() {
+        let dir = tempfile::tempdir().unwrap();
+        let payloads = [
+            AttachmentPayload {
+                filename: "ok.txt".into(),
+                content_base64: STANDARD.encode(b"valid"),
+            },
+            AttachmentPayload {
+                filename: "bad.txt".into(),
+                content_base64: "!!!not-base64!!!".into(),
+            },
+        ];
+        let res = StagedAttachments::stage(dir.path(), "brk_bad", &payloads);
+        assert!(res.is_err());
+        assert!(!dir.path().join("attachments").join("brk_bad").exists());
+    }
+
+    #[tokio::test]
+    async fn acquire_rejects_oversized_trigger_and_truncated_client_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let (app, token) = test_broker_router(dir.path(), &token_file);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = BrokerClient::new(&addr.to_string(), token).unwrap();
+        let err = client
+            .acquire_session(
+                &AcquireSessionRequest {
+                    client_id: "pc-test".into(),
+                    task_id: "task-big".into(),
+                    mention: None,
+                    trigger_text: "x".repeat(MAX_TRIGGER_BYTES + 1),
+                    continue_chat: false,
+                    chat_url: None,
+                    ui_mode: None,
+                    web_model_candidates: Vec::new(),
+                    attachments: Vec::new(),
+                    queue_wait_sec: 5,
+                    ttl_sec: 60,
+                },
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            BrokerClientError::HttpStatus { status: 400, .. }
+        ));
+        server.abort();
+
+        let trunc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_addr = trunc_listener.local_addr().unwrap();
+        let trunc_srv = tokio::spawn(async move {
+            if let Ok((mut s, _)) = trunc_listener.accept().await {
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"ok\":true}")
+                    .await;
+            }
+        });
+        let trunc_client = BrokerClient::new(&trunc_addr.to_string(), "tok").unwrap();
+        let trunc_err = trunc_client.health(Duration::from_secs(3)).await.unwrap_err();
+        assert!(matches!(trunc_err, BrokerClientError::Protocol(_)));
+        let _ = trunc_srv.await;
     }
 }

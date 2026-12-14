@@ -81,8 +81,8 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
 | `--selectors <PATH>` | 内置 | 可选自定义 Gemini Web DOM 选择器覆盖文件 |
 | `--max-concurrency <N>` | `1` | 最大并发浏览器槽位数（建议保持 `1` 避免多标签页争抢焦点） |
 | `--default-ttl-sec <SEC>` | `600` | 孤立会话超时自动回收时间（开发机每次 `/probe` 会自动续期） |
-| `--novnc-url <URL>` | 无 | 可选远程桌面/noVNC 链接，人工审批阻塞时一并返回给开发机 |
-| `--notify-webhook <URL>` | 无 | 预留的 Webhook 通知地址配置项 |
+| `--novnc-url <URL>` | 无 | 可选远程桌面/noVNC 链接，人工审批阻塞时一并返回给开发机并写入报告 |
+| `--notify-webhook <URL>` | 无 | 可选内网 HTTP POST JSON Webhook，检测到审批卡片/登录/CAPTCHA 时按会话去重推送告警 |
 
 ---
 
@@ -209,7 +209,33 @@ Summary: all required checks passed (port=3006, cdp_port=9222, skip_cdp=false, w
 ```
 * 附件在开发机完成本地沙箱与脱敏校验后经 Base64 传给 Broker，Broker 以 `0600` 权限临时落盘并注入 Chrome，注入完成立即自动删除临时文件。单次总大小上限 `20 MiB`。
 
-### 6.4 接入宿主 AI Agent（Claude Code / Cursor / Antigravity）
+### 6.4 批量任务队列（`delegate-batch` 远端模式）
+```bash
+./gemlatch delegate-batch \
+  --batch-file ./tasks.json \
+  --broker-url "$GEMLATCH_BROKER_URL" \
+  --broker-token "$GEMLATCH_BROKER_TOKEN" \
+  --format json
+```
+*(若已配置 `GEMLATCH_BROKER_URL` / `GEMLATCH_BROKER_TOKEN` 环境变量，可省略对应 CLI 参数。)*
+
+### 6.5 人工介入 Webhook 告警载荷（`--notify-webhook`）
+当专用 Chrome 出现 Allow/Deny 审批卡片、Google 登录跳转或 CAPTCHA 时，Broker 会向 `--notify-webhook` 指定的内网 HTTP 端点发送一次去重 JSON POST：
+```json
+{
+  "event": "gemlatch_broker_blocked",
+  "session_id": "brk_...",
+  "client_id": "pc-a-linux",
+  "mention": "pc-a",
+  "kind": "approval_card",
+  "reason": "Gemini Web is showing an Allow/Deny approval card on the Chrome host.",
+  "novnc_url": "http://<broker-ip>:6080/vnc.html",
+  "retry_after_sec": null,
+  "timestamp_unix": 1797228000
+}
+```
+
+### 6.6 接入宿主 AI Agent（Claude Code / Cursor / Antigravity）
 ```bash
 ./gemlatch install-rule --agent claude --mention pc-a
 # 或 --agent cursor / --agent antigravity
