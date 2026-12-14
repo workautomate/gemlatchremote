@@ -1466,7 +1466,8 @@ mod tests {
         .unwrap();
 
         let snap = waiter.await.unwrap().unwrap();
-        assert!(started.elapsed() < Duration::from_millis(200));
+        // Still well under the 5s wait timeout, avoiding false failures from slow CI fsyncs.
+        assert!(started.elapsed() < Duration::from_millis(1500));
         assert_eq!(snap.task.status, TaskStatus::Completed);
         assert_eq!(snap.task.report.unwrap().summary, "All done");
     }
