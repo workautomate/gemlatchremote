@@ -34,7 +34,8 @@ param(
     [int]$RestartWindowSec = 600,
     [int]$StormCooldownSec = 180,
     [string]$LogDir = (Join-Path $env:LOCALAPPDATA 'gemlatch\logs'),
-    [int]$MaxLogMB = 10
+    [int]$MaxLogMB = 10,
+    [string]$BrokerLogLevel = 'info'
 )
 
 Set-StrictMode -Version Latest
@@ -189,6 +190,11 @@ function Start-BrokerChild {
     if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
         $brokerArgs += @('--notify-webhook', $NotifyWebhook)
     }
+    $brokerLogFile = Join-Path $LogDir 'broker.log'
+    if (-not [string]::IsNullOrWhiteSpace($BrokerLogLevel)) {
+        $brokerArgs += @('--log-level', $BrokerLogLevel)
+    }
+    $brokerArgs += @('--log-file', $brokerLogFile, '--log-max-mb', $MaxLogMB.ToString())
     $outLog = Join-Path $LogDir 'broker-stdout.log'
     $errLog = Join-Path $LogDir 'broker-stderr.log'
     Write-WatchLog 'INFO' ("Starting broker: {0} {1}" -f $GemlatchBin, ($brokerArgs -join ' '))

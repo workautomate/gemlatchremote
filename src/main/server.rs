@@ -254,6 +254,33 @@ struct PairExchangeRequest {
     code: String,
 }
 
+async fn log_http_request(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if !gemlatch::logging::enabled(gemlatch::logging::LogLevel::Debug) {
+        return next.run(request).await;
+    }
+    let method = request.method().clone();
+    let redacted_path = gemlatch::logging::redact_http_path(request.uri().path());
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    let elapsed_ms = started.elapsed().as_millis();
+    if status >= 400 {
+        gemlatch::log_warn!(
+            target: "gemlatch::http",
+            "{method} {redacted_path} -> {status} ({elapsed_ms} ms)"
+        );
+    } else {
+        gemlatch::log_debug!(
+            target: "gemlatch::http",
+            "{method} {redacted_path} -> {status} ({elapsed_ms} ms)"
+        );
+    }
+    response
+}
+
 pub(super) fn app(
     server: McpServer,
     manager: Arc<WorkspaceManager>,
@@ -572,4 +599,5 @@ pub(super) fn app_with_max_mcp_body(
         .merge(pair_exchange)
         .merge(local)
         .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn(log_http_request))
 }

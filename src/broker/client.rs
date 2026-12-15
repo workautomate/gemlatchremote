@@ -114,6 +114,7 @@ impl BrokerClient {
         }
         let (host, port) = parse_host_port(authority, default_port)
             .ok_or_else(|| BrokerClientError::InvalidUrl(raw_url.to_owned()))?;
+        crate::logging::register_secret(&token_str);
         Ok(Self {
             use_tls,
             host,
@@ -260,9 +261,39 @@ impl BrokerClient {
             None => None,
         };
         let full_path = format!("{}{}", self.base_path, path);
-        let (status, resp_body) = self
+        let transport = if self.use_tls { "https" } else { "http" };
+        let started = std::time::Instant::now();
+        crate::log_debug!(
+            target: "gemlatch::broker::client",
+            "-> {method} {transport}://{}:{}{full_path} (timeout={}ms)",
+            self.host,
+            self.port,
+            timeout.as_millis()
+        );
+        let (status, resp_body) = match self
             .request_raw(method, &full_path, encoded.as_deref(), timeout)
-            .await?;
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                crate::log_warn!(
+                    target: "gemlatch::broker::client",
+                    "<- {method} {transport}://{}:{}{full_path} failed after {}ms: {err}",
+                    self.host,
+                    self.port,
+                    started.elapsed().as_millis()
+                );
+                return Err(err);
+            }
+        };
+        crate::log_debug!(
+            target: "gemlatch::broker::client",
+            "<- {method} {transport}://{}:{}{full_path} status={status} bytes={} ({}ms)",
+            self.host,
+            self.port,
+            resp_body.len(),
+            started.elapsed().as_millis()
+        );
         if !(200..300).contains(&status) {
             return Err(BrokerClientError::HttpStatus {
                 status,
@@ -685,17 +716,25 @@ pub async fn resolve_reachable_broker_url(
     };
     match BrokerClient::new(&primary_url, tok) {
         Ok(client) => match client.health(probe_timeout).await {
-            Ok(_) => Some(primary_url),
+            Ok(_) => {
+                crate::log_debug!(
+                    target: "gemlatch::broker::client",
+                    "primary broker {primary_url} is reachable"
+                );
+                Some(primary_url)
+            }
             Err(err) => {
-                eprintln!(
-                    "gemlatch: primary broker {primary_url} unreachable ({err}); falling back to {fallback_url}"
+                crate::log_warn!(
+                    target: "gemlatch::broker::client",
+                    "primary broker {primary_url} unreachable ({err}); falling back to {fallback_url}"
                 );
                 Some(fallback_url)
             }
         },
         Err(err) => {
-            eprintln!(
-                "gemlatch: primary broker {primary_url} invalid ({err}); falling back to {fallback_url}"
+            crate::log_warn!(
+                target: "gemlatch::broker::client",
+                "primary broker {primary_url} invalid ({err}); falling back to {fallback_url}"
             );
             Some(fallback_url)
         }

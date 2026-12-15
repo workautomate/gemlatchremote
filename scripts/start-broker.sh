@@ -16,6 +16,9 @@ DEFAULT_TTL_SEC="${DEFAULT_TTL_SEC:-600}"
 NOTIFY_WEBHOOK="${NOTIFY_WEBHOOK:-}"
 NOVNC_URL="${NOVNC_URL:-}"
 SELECTORS_FILE="${SELECTORS_FILE:-}"
+LOG_LEVEL="${LOG_LEVEL:-info}"
+LOG_FILE="${LOG_FILE:-}"
+LOG_MAX_MB="${LOG_MAX_MB:-10}"
 GEMLATCH_BIN="${GEMLATCH_BIN:-}"
 
 if [[ -z "$GEMLATCH_BIN" ]]; then
@@ -52,6 +55,12 @@ if [[ -n "$NOTIFY_WEBHOOK" ]]; then
 fi
 if [[ -n "$NOVNC_URL" ]]; then
   CMD+=(--novnc-url "$NOVNC_URL")
+fi
+if [[ -n "$LOG_LEVEL" ]]; then
+  CMD+=(--log-level "$LOG_LEVEL")
+fi
+if [[ -n "$LOG_FILE" ]]; then
+  CMD+=(--log-file "$LOG_FILE" --log-max-mb "$LOG_MAX_MB")
 fi
 
 exec "${CMD[@]}"

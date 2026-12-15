@@ -18,6 +18,7 @@ param(
     [string]$GemlatchBin = '',
     [string]$NotifyWebhook = '',
     [string]$CloudflaredTunnelName = '',
+    [string]$BrokerLogLevel = 'info',
     [switch]$Uninstall
 )
 
@@ -60,6 +61,9 @@ if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($CloudflaredTunnelName)) {
     $psArgs += @('-CloudflaredTunnelName', ('"{0}"' -f $CloudflaredTunnelName))
+}
+if (-not [string]::IsNullOrWhiteSpace($BrokerLogLevel)) {
+    $psArgs += @('-BrokerLogLevel', ('"{0}"' -f $BrokerLogLevel))
 }
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($psArgs -join ' ')

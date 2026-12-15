@@ -378,6 +378,9 @@ pub async fn run_broker_server(
         let _ = fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o700));
     }
     let token = load_or_generate_token(&config.token_file)?;
+    if let Ok(token_str) = std::str::from_utf8(&token) {
+        crate::logging::register_secret(token_str);
+    }
     let selectors = DomSelectors::load_optional(config.selectors_path.as_deref())?;
     let initial_cooldowns = load_cooldowns(&config.state_dir);
     let max_concurrency = config.max_concurrency.max(1);
@@ -453,13 +456,15 @@ pub async fn run_broker_server(
         }
     }
     match list_targets(config.cdp_port, Duration::from_secs(2)).await {
-        Ok(targets) => eprintln!(
-            "gemlatch broker listening on {addr}; cdp=127.0.0.1:{} (reachable, {} targets); max_concurrency={max_concurrency}",
+        Ok(targets) => crate::log_info!(
+            target: "gemlatch::broker",
+            "listening on {addr}; cdp=127.0.0.1:{} (reachable, {} targets); max_concurrency={max_concurrency}",
             config.cdp_port,
             targets.len()
         ),
-        Err(err) => eprintln!(
-            "gemlatch broker listening on {addr}; cdp=127.0.0.1:{} (NOT reachable yet: {err}); max_concurrency={max_concurrency}",
+        Err(err) => crate::log_warn!(
+            target: "gemlatch::broker",
+            "listening on {addr}; cdp=127.0.0.1:{} (NOT reachable yet: {err}); max_concurrency={max_concurrency}",
             config.cdp_port
         ),
     }
@@ -521,10 +526,18 @@ async fn require_bearer(
     request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let started = std::time::Instant::now();
     if !state.config.allow_cidrs.is_empty()
         && let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
         && !peer_ip_allowed(&state.config.allow_cidrs, peer.ip())
     {
+        crate::log_warn!(
+            target: "gemlatch::broker::auth",
+            "rejected {method} {path} from disallowed peer {}",
+            peer.ip()
+        );
         return Err(broker_err(
             StatusCode::FORBIDDEN,
             "ip_not_allowed",
@@ -534,6 +547,10 @@ async fn require_bearer(
     }
     let client_ip = extract_client_ip(&request);
     if let Some(retry_after_sec) = state.check_auth_ban(&client_ip) {
+        crate::log_warn!(
+            target: "gemlatch::broker::auth",
+            "rejected banned client {client_ip} on {method} {path} (retry_after={retry_after_sec}s)"
+        );
         return Err(broker_err(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_auth_failures",
@@ -547,6 +564,10 @@ async fn require_bearer(
         .and_then(|v| v.to_str().ok());
     if !state.verify_bearer(auth) {
         state.record_auth_failure(&client_ip);
+        crate::log_warn!(
+            target: "gemlatch::broker::auth",
+            "unauthorized {method} {path} from {client_ip}"
+        );
         return Err(broker_err(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -555,7 +576,21 @@ async fn require_bearer(
         ));
     }
     state.clear_auth_failures(&client_ip);
-    Ok(next.run(request).await)
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    let elapsed_ms = started.elapsed().as_millis();
+    if status >= 500 {
+        crate::log_warn!(
+            target: "gemlatch::broker::http",
+            "{client_ip} {method} {path} -> {status} ({elapsed_ms} ms)"
+        );
+    } else {
+        crate::log_debug!(
+            target: "gemlatch::broker::http",
+            "{client_ip} {method} {path} -> {status} ({elapsed_ms} ms)"
+        );
+    }
+    Ok(response)
 }
 
 async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse {
