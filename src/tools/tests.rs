@@ -768,9 +768,9 @@ mod mcp_tests {
 
     #[test]
     fn verify_spec_accepts_single_string_or_array() {
-        let single: VerifySpec = serde_json::from_str("\"cargo_check\"").unwrap();
+        let single: super::VerifySpec = serde_json::from_str("\"cargo_check\"").unwrap();
         assert_eq!(single.presets(), vec!["cargo_check"]);
-        let multi: VerifySpec =
+        let multi: super::VerifySpec =
             serde_json::from_str("[\"cargo_check\", \"rust_version\"]").unwrap();
         assert_eq!(multi.presets(), vec!["cargo_check", "rust_version"]);
     }
