@@ -27,7 +27,7 @@ impl AgentTools {
         args: SafePatchArgs,
         cancel: CancellationToken,
     ) -> ToolResult<ToolText> {
-        let _operation = self.mutation.lock().await;
+        let _operation = self.acquire_write_lane(&cancel).await?;
         self.check_mutation()?;
         if cancel.is_cancelled() {
             return Err(problem("patch cancelled; no files changed"));

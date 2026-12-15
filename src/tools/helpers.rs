@@ -56,6 +56,28 @@ impl AgentTools {
         }
     }
 
+    /// Acquire the workspace write/exec lane with a bounded wait timeout so concurrent
+    /// mutating calls fail fast with a retryable `[BUSY]` error instead of stalling.
+    pub(super) async fn acquire_write_lane(
+        &self,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> ToolResult<tokio::sync::MutexGuard<'_, ()>> {
+        const WRITE_GATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                Err(problem("execution was cancelled before starting"))
+            }
+            acquired = tokio::time::timeout(WRITE_GATE_WAIT, self.mutation.lock()) => {
+                acquired.map_err(|_| {
+                    problem(
+                        "[BUSY] another write/exec operation is in progress; retry shortly",
+                    )
+                })
+            }
+        }
+    }
+
     pub(super) fn relative(&self, path: &Path) -> String {
         self.sandbox.display_path(path)
     }
