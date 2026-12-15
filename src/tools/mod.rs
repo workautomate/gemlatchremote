@@ -110,7 +110,7 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             ),
             definition::<SafePatchArgs>(
                 "safe_patch",
-                "Apply exact-match edits to existing files or create new files with create=true (requires empty old_str, omitted expect, and non-existent target), with a recovery snapshot and unified diff; use verify='cargo_check' after Rust edits. A failed verification keeps edits for rollback_last.",
+                "Apply exact-match edits to existing files or create new files with create=true (requires empty old_str, omitted expect, and non-existent target), with a recovery snapshot and unified diff; use verify='cargo_check' after Rust edits. Failed verification keeps edits unless rollback_on_fail=true.",
                 false,
             ),
             definition::<ScopedExecArgs>(

@@ -92,6 +92,7 @@ mod mcp_tests {
                             },
                         ],
                         verify: None,
+                        rollback_on_fail: false,
                     },
                     cancel.clone(),
                 )
@@ -173,6 +174,7 @@ mod mcp_tests {
                         create: false,
                     }],
                     verify: None,
+                    rollback_on_fail: false,
                 },
                 cancel,
             )
@@ -738,6 +740,7 @@ mod mcp_tests {
                         create: true,
                     }],
                     verify: None,
+                    rollback_on_fail: false,
                 },
                 cancel.clone(),
             )

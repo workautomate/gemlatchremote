@@ -67,9 +67,13 @@ impl AgentTools {
                     }
                     suffix.push_str(&rendered);
                     if !result.passed() {
-                        suffix.push_str(
-                            "\n[files kept; use rollback_last to restore the snapshot]\n",
-                        );
+                        if args.rollback_on_fail {
+                            self.append_auto_rollback(snapshot_id.as_deref(), &mut suffix);
+                        } else {
+                            suffix.push_str(
+                                "\n[files kept; use rollback_last to restore the snapshot]\n",
+                            );
+                        }
                     }
                 }
                 Err(error) => {
@@ -83,7 +87,13 @@ impl AgentTools {
                         suffix.push_str(&format!("[LEDGER ERROR] {error}\n"));
                     }
                     suffix.push_str(&message);
-                    suffix.push_str("\n[files kept; use rollback_last to restore the snapshot]\n");
+                    if args.rollback_on_fail {
+                        self.append_auto_rollback(snapshot_id.as_deref(), &mut suffix);
+                    } else {
+                        suffix.push_str(
+                            "\n[files kept; use rollback_last to restore the snapshot]\n",
+                        );
+                    }
                 }
             }
         }
@@ -388,6 +398,23 @@ impl AgentTools {
 
     pub(super) async fn rollback_last_inner(&self, args: RollbackLastArgs) -> ToolResult<String> {
         let _operation = self.mutation.lock().await;
+        self.rollback_last_locked(args)
+    }
+
+    fn append_auto_rollback(&self, snapshot_id: Option<&str>, suffix: &mut String) {
+        let Some(id) = snapshot_id else {
+            suffix.push_str("\n[AUTO-ROLLBACK] skipped (no changes to restore)\n");
+            return;
+        };
+        match self.rollback_last_locked(RollbackLastArgs {
+            snapshot_id: Some(id.to_owned()),
+        }) {
+            Ok(msg) => suffix.push_str(&format!("\n[AUTO-ROLLBACK] {msg}\n")),
+            Err(err) => suffix.push_str(&format!("\n[AUTO-ROLLBACK FAILED] {err}\n")),
+        }
+    }
+
+    fn rollback_last_locked(&self, args: RollbackLastArgs) -> ToolResult<String> {
         self.check_mutation_for_restore()?;
         let id = match args.snapshot_id {
             Some(id) => id,

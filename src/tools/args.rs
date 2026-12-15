@@ -71,6 +71,9 @@ pub struct PatchEdit {
 pub struct SafePatchArgs {
     pub edits: Vec<PatchEdit>,
     pub verify: Option<String>,
+    /// When true and `verify` fails, automatically restore the pre-patch snapshot in the same call.
+    #[serde(default)]
+    pub rollback_on_fail: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

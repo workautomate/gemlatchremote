@@ -44,6 +44,7 @@ async fn interrupted_restore_blocks_mutation_but_allows_explicit_compensation() 
             create: false,
         }],
         verify: None,
+        rollback_on_fail: false,
     };
     let patch = tools.safe_patch(edit(), CancellationToken::new()).await;
     let scoped = tools
