@@ -1341,7 +1341,8 @@ async fn failed_ledger_commit_compensates_created_and_modified_files() {
 
 #[tokio::test]
 async fn scoped_exec_compact_mode_summarizes_cargo_output() {
-    let (_temp, tools) = workspace();
+    let (temp, tools) = workspace();
+    crate_fixture(&temp, b"pub fn answer() -> u8 { 42 }\n");
     let result = tools
         .scoped_exec(
             ScopedExecArgs {
