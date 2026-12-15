@@ -457,7 +457,7 @@ impl AgentTools {
         args: ScopedExecArgs,
         cancel: CancellationToken,
     ) -> ToolResult<ToolText> {
-        let _operation = self.mutation.lock().await;
+        let _operation = self.acquire_write_lane(&cancel).await?;
         self.check_mutation()?;
         // Validation failures are rejected calls, not a failed cargo check.
         self.executor
@@ -525,10 +525,7 @@ impl AgentTools {
         args: ShellExecArgs,
         cancel: CancellationToken,
     ) -> ToolResult<String> {
-        let _operation = tokio::select! {
-            _ = cancel.cancelled() => return Err(problem("execution was cancelled before starting")),
-            operation = self.mutation.lock() => operation,
-        };
+        let _operation = self.acquire_write_lane(&cancel).await?;
         self.check_mutation()?;
         let shell = args.shell.unwrap_or_else(Shell::platform_default);
         let shell_name = match shell {
