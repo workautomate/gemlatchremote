@@ -90,7 +90,9 @@ impl AgentTools {
                     if args.rollback_on_fail {
                         self.append_auto_rollback(snapshot_id.as_deref(), &mut suffix);
                     } else {
-                        suffix.push_str("\n[files kept; use rollback_last to restore the snapshot]\n");
+                        suffix.push_str(
+                            "\n[files kept; use rollback_last to restore the snapshot]\n",
+                        );
                     }
                 }
             }

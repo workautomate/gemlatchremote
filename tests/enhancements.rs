@@ -153,6 +153,7 @@ async fn external_reads_redact_before_slicing_and_patch_checks_original_hash() {
     let patch = |edits| SafePatchArgs {
         edits,
         verify: None,
+        rollback_on_fail: false,
     };
     let conflict = tools
         .safe_patch(
@@ -745,6 +746,7 @@ async fn unrestricted_fs_allows_cross_dir_tools_and_protects_control_files() {
                     create: false,
                 }],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -764,6 +766,7 @@ async fn unrestricted_fs_allows_cross_dir_tools_and_protects_control_files() {
                     create: false,
                 }],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
