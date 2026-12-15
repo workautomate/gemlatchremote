@@ -41,7 +41,7 @@ pub(crate) fn hash(bytes: impl AsRef<[u8]>) -> [u8; 32] {
 pub(crate) fn supported(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|ext| ext.to_str()),
-        Some("rs" | "ts" | "tsx")
+        Some("rs" | "ts" | "tsx" | "py" | "go" | "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "java")
     )
 }
 
@@ -51,6 +51,10 @@ pub(crate) fn extract(path: &Path, source: &str) -> Vec<Symbol> {
             .map(|ast| rust_symbols(&ast.items))
             .unwrap_or_default(),
         Some("ts" | "tsx") => crate::typescript::symbols(source),
+        Some("py") => python_symbols(source),
+        Some("go") => go_symbols(source),
+        Some("c" | "h" | "cpp" | "hpp" | "cc" | "cxx") => c_cpp_symbols(source),
+        Some("java") => java_symbols(source),
         _ => Vec::new(),
     }
 }
@@ -296,5 +300,195 @@ fn rust_walk(items: &[syn::Item], prefix: &str, symbols: &mut Vec<Symbol>) {
             }
             _ => {}
         }
+    }
+}
+
+fn make_line_symbol(name: String, public: bool, line_no: usize, display: String) -> Symbol {
+    let sig_hash = hash(display.as_bytes());
+    Symbol {
+        name,
+        public,
+        display,
+        lines: (line_no, line_no),
+        overload: None,
+        signature_hash: sig_hash,
+        full_hash: sig_hash,
+    }
+}
+
+fn python_symbols(source: &str) -> Vec<Symbol> {
+    static PY_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = PY_RE.get_or_init(|| {
+        regex::Regex::new(r"^([ \t]*)(async[ \t]+def|def|class)[ \t]+([A-Za-z_][A-Za-z0-9_]*)")
+            .expect("valid python symbol regex")
+    });
+    let mut out = Vec::new();
+    let mut class_stack: Vec<(usize, String)> = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let Some(caps) = re.captures(line) else {
+            continue;
+        };
+        let indent = caps[1].len();
+        let kind = &caps[2];
+        let name = &caps[3];
+        while class_stack.last().is_some_and(|(ci, _)| indent <= *ci) {
+            class_stack.pop();
+        }
+        let fq_name = if let Some((_, cls)) = class_stack.last() {
+            format!("{cls}.{name}")
+        } else {
+            name.to_owned()
+        };
+        let public = !name.starts_with('_');
+        let display = line.trim().trim_end_matches(':').to_owned();
+        out.push(make_line_symbol(fq_name, public, idx + 1, display));
+        if kind == "class" {
+            class_stack.push((indent, name.to_owned()));
+        }
+    }
+    out
+}
+
+fn go_symbols(source: &str) -> Vec<Symbol> {
+    static GO_FUNC_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static GO_TYPE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let func_re = GO_FUNC_RE.get_or_init(|| {
+        regex::Regex::new(r"^func[ \t]+(?:\([^)]*\)[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)")
+            .expect("valid go func regex")
+    });
+    let type_re = GO_TYPE_RE.get_or_init(|| {
+        regex::Regex::new(r"^type[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+(struct|interface)\b")
+            .expect("valid go type regex")
+    });
+    let mut out = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        if let Some(caps) = func_re.captures(trimmed) {
+            let name = caps[1].to_owned();
+            let public = name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+            let display = trimmed.trim_end_matches('{').trim_end().to_owned();
+            out.push(make_line_symbol(name, public, idx + 1, display));
+        } else if let Some(caps) = type_re.captures(trimmed) {
+            let name = caps[1].to_owned();
+            let public = name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+            let display = trimmed.trim_end_matches('{').trim_end().to_owned();
+            out.push(make_line_symbol(name, public, idx + 1, display));
+        }
+    }
+    out
+}
+
+fn c_cpp_symbols(source: &str) -> Vec<Symbol> {
+    static C_TYPE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static C_FN_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let type_re = C_TYPE_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"^(?:typedef[ \t]+)?(?:struct|enum|class|union)[ \t]+([A-Za-z_][A-Za-z0-9_]*)",
+        )
+        .expect("valid c type regex")
+    });
+    let fn_re = C_FN_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"^[A-Za-z_][A-Za-z0-9_:<>*& \t]*?[ \t*]+([A-Za-z_][A-Za-z0-9_:]*)[ \t]*\([^;]*\)[ \t]*(?:const[ \t]*)?\{?$",
+        )
+        .expect("valid c fn regex")
+    });
+    let mut out = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with("/*")
+            || trimmed.starts_with('*')
+            || trimmed.starts_with('#')
+            || trimmed.starts_with("if")
+            || trimmed.starts_with("for")
+            || trimmed.starts_with("while")
+            || trimmed.starts_with("switch")
+            || trimmed.starts_with("return")
+        {
+            continue;
+        }
+        if let Some(caps) = type_re.captures(trimmed) {
+            let name = caps[1].to_owned();
+            let display = trimmed.trim_end_matches('{').trim_end().to_owned();
+            out.push(make_line_symbol(name, true, idx + 1, display));
+        } else if !line.starts_with([' ', '\t'])
+            && let Some(caps) = fn_re.captures(trimmed)
+        {
+            let name = caps[1].to_owned();
+            let public = !trimmed.starts_with("static ");
+            let display = trimmed.trim_end_matches('{').trim_end().to_owned();
+            out.push(make_line_symbol(name, public, idx + 1, display));
+        }
+    }
+    out
+}
+
+fn java_symbols(source: &str) -> Vec<Symbol> {
+    static JAVA_TYPE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static JAVA_METHOD_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let type_re = JAVA_TYPE_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"^(?:public|protected|private)?[ \t]*(?:abstract|final|static|sealed)?[ \t]*(?:class|interface|enum|record)[ \t]+([A-Za-z_][A-Za-z0-9_]*)",
+        )
+        .expect("valid java type regex")
+    });
+    let method_re = JAVA_METHOD_RE.get_or_init(|| {
+        regex::Regex::new(
+            r"^(?:public|protected|private)[ \t]+(?:static[ \t]+)?(?:final[ \t]+)?(?:synchronized[ \t]+)?[A-Za-z_][A-Za-z0-9_<>,\[\] \t]*?[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^;]*\)[ \t]*(?:throws[^{]+)?\{?$",
+        )
+        .expect("valid java method regex")
+    });
+    let mut out = Vec::new();
+    for (idx, line) in source.lines().enumerate() {
+        let trimmed = line.trim();
+        if let Some(caps) = type_re.captures(trimmed) {
+            let name = caps[1].to_owned();
+            let public = trimmed.starts_with("public ");
+            let display = trimmed.trim_end_matches('{').trim_end().to_owned();
+            out.push(make_line_symbol(name, public, idx + 1, display));
+        } else if let Some(caps) = method_re.captures(trimmed) {
+            let name = caps[1].to_owned();
+            let public = trimmed.starts_with("public ");
+            let display = trimmed.trim_end_matches('{').trim_end().to_owned();
+            out.push(make_line_symbol(name, public, idx + 1, display));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod multilang_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_python_go_c_and_java_symbols() {
+        let py =
+            "class Worker:\n    def run(self):\n        pass\n\nasync def _helper():\n    pass\n";
+        let py_syms = extract(Path::new("worker.py"), py);
+        assert_eq!(py_syms.len(), 3);
+        assert_eq!(py_syms[0].name, "Worker");
+        assert_eq!(py_syms[1].name, "Worker.run");
+        assert!(!py_syms[2].public);
+
+        let go = "type Server struct {\n}\nfunc (s *Server) Start() error {\n}\nfunc helper() {}\n";
+        let go_syms = extract(Path::new("server.go"), go);
+        assert_eq!(go_syms.len(), 3);
+        assert!(go_syms[0].public);
+        assert!(go_syms[1].public);
+        assert!(!go_syms[2].public);
+
+        let c = "struct Node {\n    int v;\n};\nint compute(int x) {\n    return x;\n}\n";
+        let c_syms = extract(Path::new("calc.c"), c);
+        assert_eq!(c_syms.len(), 2);
+        assert_eq!(c_syms[0].name, "Node");
+        assert_eq!(c_syms[1].name, "compute");
+
+        let java = "public class App {\n    public static void main(String[] args) {\n    }\n}\n";
+        let java_syms = extract(Path::new("App.java"), java);
+        assert_eq!(java_syms.len(), 2);
+        assert_eq!(java_syms[0].name, "App");
+        assert_eq!(java_syms[1].name, "main");
     }
 }
