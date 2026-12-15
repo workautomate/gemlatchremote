@@ -115,7 +115,7 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             ),
             definition::<ScopedExecArgs>(
                 "scoped_exec",
-                "Run a configured allowlist preset without a shell; accepts only permitted arguments and bounded execution/output.",
+                "Run a configured allowlist preset without a shell; accepts only permitted arguments and bounded execution/output. Pass compact=true to distill verbose test/build logs post-redaction.",
                 false,
             ),
             definition::<ShellExecArgs>(

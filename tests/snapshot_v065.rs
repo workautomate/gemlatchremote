@@ -53,6 +53,8 @@ async fn interrupted_restore_blocks_mutation_but_allows_explicit_compensation() 
                 preset: "cargo_check".into(),
                 args: None,
                 timeout_ms: Some(1000),
+                compact: false,
+                max_compact_chars: None,
             },
             CancellationToken::new(),
         )
@@ -64,6 +66,8 @@ async fn interrupted_restore_blocks_mutation_but_allows_explicit_compensation() 
                 subpath: None,
                 shell: None,
                 timeout_ms: Some(1000),
+                compact: false,
+                max_compact_chars: None,
             },
             CancellationToken::new(),
         )

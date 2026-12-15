@@ -472,7 +472,31 @@ impl AgentTools {
             )
             .await;
         let (passed, text, redacted) = match result {
-            Ok(result) => (result.passed(), result.render(), result.redacted),
+            Ok(mut result) => {
+                let passed = result.passed();
+                if args.compact {
+                    let max_chars = args
+                        .max_compact_chars
+                        .unwrap_or(crate::compact::DEFAULT_COMPACT_CHARS);
+                    let comp = crate::compact::compact_command_output(
+                        &result.output,
+                        Some(&args.preset),
+                        passed,
+                        max_chars,
+                    );
+                    if comp.compacted {
+                        result.output = format!(
+                            "{}\n[compacted ({}): {} -> {} chars, saved {:.1}%; rerun with compact=false for full output]",
+                            comp.summary,
+                            comp.framework,
+                            comp.original_chars,
+                            comp.compacted_chars,
+                            comp.saved_pct
+                        );
+                    }
+                }
+                (passed, result.render(), result.redacted)
+            }
             Err(error) => {
                 let (text, hits) = self
                     .redactor
@@ -550,7 +574,37 @@ impl AgentTools {
             .record_command(record)
             .err();
         let mut value = match result {
-            Ok(result) => serde_json::to_value(result)?,
+            Ok(result) => {
+                let mut val = serde_json::to_value(&result)?;
+                if args.compact {
+                    let combined = match (result.stdout.trim(), result.stderr.trim()) {
+                        ("", "") => String::new(),
+                        (out, "") => out.to_owned(),
+                        ("", err) => err.to_owned(),
+                        (out, err) => format!("{out}\n{err}"),
+                    };
+                    let max_chars = args
+                        .max_compact_chars
+                        .unwrap_or(crate::compact::DEFAULT_COMPACT_CHARS);
+                    let passed = result.exit_code == Some(0) && !result.timed_out && !result.cancelled;
+                    let comp = crate::compact::compact_command_output(
+                        &combined,
+                        None,
+                        passed,
+                        max_chars,
+                    );
+                    if comp.compacted {
+                        val["stdout"] = serde_json::Value::String(comp.summary);
+                        val["stderr"] = serde_json::Value::String(String::new());
+                    }
+                    val["compacted"] = serde_json::Value::Bool(comp.compacted);
+                    val["framework"] = serde_json::Value::String(comp.framework.to_owned());
+                    val["original_chars"] = serde_json::json!(comp.original_chars);
+                    val["compacted_chars"] = serde_json::json!(comp.compacted_chars);
+                    val["saved_pct"] = serde_json::json!(comp.saved_pct);
+                }
+                val
+            }
             Err(error) => {
                 let (error, count) = self.redactor.redact_counted(kind, &error.to_string());
                 hits += count;

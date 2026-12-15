@@ -75,6 +75,8 @@ async fn shell_exec_disabled_by_default_returns_error_without_executing() {
                 subpath: None,
                 shell: None,
                 timeout_ms: Some(1_000),
+                compact: false,
+                max_compact_chars: None,
             },
             CancellationToken::new(),
         )
@@ -881,6 +883,8 @@ async fn scoped_exec_rejects_unknown_commands_injection_and_updates_real_cargo_c
                     preset: preset.into(),
                     args: Some(args.into_iter().map(str::to_owned).collect()),
                     timeout_ms: None,
+                    compact: false,
+                    max_compact_chars: None,
                 },
                 CancellationToken::new(),
             )
@@ -894,6 +898,8 @@ async fn scoped_exec_rejects_unknown_commands_injection_and_updates_real_cargo_c
                 preset: "cargo_check".into(),
                 args: None,
                 timeout_ms: None,
+                compact: false,
+                max_compact_chars: None,
             },
             CancellationToken::new(),
         )
@@ -1330,5 +1336,27 @@ async fn failed_ledger_commit_compensates_created_and_modified_files() {
     assert_eq!(
         fs::read_to_string(temp.path().join("a.rs")).unwrap(),
         "a-old\n"
+    );
+}
+
+#[tokio::test]
+async fn scoped_exec_compact_mode_summarizes_cargo_output() {
+    let (_temp, tools) = workspace();
+    let result = tools
+        .scoped_exec(
+            ScopedExecArgs {
+                preset: "cargo_check".into(),
+                args: None,
+                timeout_ms: None,
+                compact: true,
+                max_compact_chars: Some(400),
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(result.contains("status: Pass"), "{result}");
+    assert!(
+        result.contains("Finished") || result.contains("[compacted"),
+        "{result}"
     );
 }
