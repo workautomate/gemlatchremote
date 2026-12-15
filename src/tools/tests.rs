@@ -268,6 +268,7 @@ mod mcp_tests {
                     | "code_outline"
                     | "code_search"
                     | "batch_read"
+                    | "batch_query"
                     | "git_diff"
                     | "job_status"
                     | "job_list"
