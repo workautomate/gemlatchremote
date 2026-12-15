@@ -288,7 +288,6 @@ fn join_head_tail_bounded(
             if head_kept.is_empty() && rem_head >= 16 {
                 let first = cap_line(raw, rem_head);
                 if !first.is_empty() {
-                    head_used += first.chars().count();
                     head_kept.push(first);
                     head_end_idx = i + 1;
                 }
@@ -677,8 +676,10 @@ fn compact_generic(lines: &[&str], passed: bool, max_chars: usize, raw_combined:
 
     static SIGNAL_RE: OnceLock<Regex> = OnceLock::new();
     let signal_re = SIGNAL_RE.get_or_init(|| {
-        Regex::new(r"(?i)(error|exception|failed|traceback|assertion|fatal|denied|refused|cannot|invalid)")
-            .expect("valid signal regex")
+        Regex::new(
+            r"(?i)(error|exception|failed|traceback|assertion|fatal|denied|refused|cannot|invalid)",
+        )
+        .expect("valid signal regex")
     });
 
     let mut selected = BTreeSet::new();
@@ -808,9 +809,13 @@ mod tests {
             raw.push_str(&format!("tests/test_ok.py::test_{i} PASSED\n"));
         }
         raw.push_str("FAILED tests/test_auth.py::test_login - AssertionError: 401 != 200\n");
-        raw.push_str("=========================== short test summary info ============================\n");
+        raw.push_str(
+            "=========================== short test summary info ============================\n",
+        );
         raw.push_str("FAILED tests/test_auth.py::test_login - AssertionError: 401 != 200\n");
-        raw.push_str("========================= 1 failed, 60 passed in 2.11s =========================\n");
+        raw.push_str(
+            "========================= 1 failed, 60 passed in 2.11s =========================\n",
+        );
         let res = compact_command_output(&raw, None, false, 4000);
         assert_eq!(res.framework, "pytest");
         assert!(res.compacted);

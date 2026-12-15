@@ -586,13 +586,10 @@ impl AgentTools {
                     let max_chars = args
                         .max_compact_chars
                         .unwrap_or(crate::compact::DEFAULT_COMPACT_CHARS);
-                    let passed = result.exit_code == Some(0) && !result.timed_out && !result.cancelled;
-                    let comp = crate::compact::compact_command_output(
-                        &combined,
-                        None,
-                        passed,
-                        max_chars,
-                    );
+                    let passed =
+                        result.exit_code == Some(0) && !result.timed_out && !result.cancelled;
+                    let comp =
+                        crate::compact::compact_command_output(&combined, None, passed, max_chars);
                     if comp.compacted {
                         val["stdout"] = serde_json::Value::String(comp.summary);
                         val["stderr"] = serde_json::Value::String(String::new());
