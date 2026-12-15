@@ -201,7 +201,7 @@ mod mcp_tests {
         );
         assert_eq!(safe.supported_protocol_versions().len(), 2);
         let safe_defs = tool_definitions(false);
-        assert_eq!(safe_defs.len(), 12);
+        assert_eq!(safe_defs.len(), 13);
         assert_eq!(
             safe_defs
                 .iter()
@@ -212,6 +212,7 @@ mod mcp_tests {
                 "code_outline",
                 "code_search",
                 "batch_read",
+                "batch_query",
                 "git_diff",
                 "safe_patch",
                 "scoped_exec",
@@ -234,7 +235,7 @@ mod mcp_tests {
                 .contains("full mode")
         );
         let full_defs = tool_definitions(true);
-        assert_eq!(full_defs.len(), 13);
+        assert_eq!(full_defs.len(), 14);
         assert_eq!(
             full_defs
                 .iter()
@@ -245,6 +246,7 @@ mod mcp_tests {
                 "code_outline",
                 "code_search",
                 "batch_read",
+                "batch_query",
                 "git_diff",
                 "safe_patch",
                 "scoped_exec",
