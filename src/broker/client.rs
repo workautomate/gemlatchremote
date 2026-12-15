@@ -171,11 +171,45 @@ impl BrokerClient {
         include_reply: bool,
         timeout: Duration,
     ) -> Result<ProbeSessionResponse, BrokerClientError> {
+        self.probe_session_with_options(session_id, include_reply, false, timeout)
+            .await
+    }
+
+    pub async fn probe_session_with_options(
+        &self,
+        session_id: &str,
+        include_reply: bool,
+        deep_research: bool,
+        timeout: Duration,
+    ) -> Result<ProbeSessionResponse, BrokerClientError> {
         validate_session_id(session_id)?;
         let path = format!(
-            "/broker/v1/sessions/{session_id}/probe?include_reply={}",
-            if include_reply { "true" } else { "false" }
+            "/broker/v1/sessions/{session_id}/probe?include_reply={}&deep_research={}",
+            if include_reply { "true" } else { "false" },
+            if deep_research { "true" } else { "false" }
         );
+        self.request_json("GET", &path, Option::<&()>::None, timeout)
+            .await
+    }
+
+    pub async fn confirm_research(
+        &self,
+        session_id: &str,
+        timeout: Duration,
+    ) -> Result<ConfirmResearchResponse, BrokerClientError> {
+        validate_session_id(session_id)?;
+        let path = format!("/broker/v1/sessions/{session_id}/confirm-research");
+        self.request_json("POST", &path, Option::<&()>::None, timeout)
+            .await
+    }
+
+    pub async fn extract_images(
+        &self,
+        session_id: &str,
+        timeout: Duration,
+    ) -> Result<ExtractImagesResponse, BrokerClientError> {
+        validate_session_id(session_id)?;
+        let path = format!("/broker/v1/sessions/{session_id}/images");
         self.request_json("GET", &path, Option::<&()>::None, timeout)
             .await
     }

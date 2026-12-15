@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::gemini_dom::PageProbe;
+use crate::gemini_dom::{ExtractedImage, PageProbe};
 
 /// Maximum raw attachment total bytes per session acquire request (matches local MAX_ATTACHMENT_BYTES).
 pub const MAX_BROKER_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
@@ -43,6 +43,9 @@ pub struct AcquireSessionRequest {
     /// Optional UI mode gate (e.g. `task`).
     #[serde(default)]
     pub ui_mode: Option<String>,
+    /// Optional specialized Gemini Web tool to activate before sending (`deep_research` or `create_image`).
+    #[serde(default)]
+    pub web_tool: Option<String>,
     /// Ordered candidate web models (e.g. `["Hydrogen", "Neon"]`).
     #[serde(default)]
     pub web_model_candidates: Vec<String>,
@@ -117,6 +120,17 @@ pub struct NudgeSessionRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NudgeSessionResponse {
     pub ok: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConfirmResearchResponse {
+    pub clicked: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExtractImagesResponse {
+    pub session_id: String,
+    pub images: Vec<ExtractedImage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

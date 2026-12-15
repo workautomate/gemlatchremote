@@ -123,6 +123,10 @@ pub(super) enum Commands {
     InstallRule(InstallRuleArgs),
     /// Run a dedicated remote Chrome CDP broker on the Chrome host.
     Broker(BrokerArgs),
+    /// Run Gemini Web Deep Research (auto-confirms the Research Plan and saves/prints the report).
+    Research(ResearchArgs),
+    /// Generate images via Gemini Web ("Create image" / Imagen) and download them locally.
+    Imagine(ImagineArgs),
 }
 
 #[derive(Args)]
@@ -157,6 +161,110 @@ pub(super) struct BrokerArgs {
     /// Optional operator noVNC/RDP URL included in human-intervention alerts.
     #[arg(long)]
     pub(super) novnc_url: Option<String>,
+}
+
+#[derive(Args)]
+pub(super) struct ResearchArgs {
+    /// Inline research topic or question.
+    #[arg(long, conflicts_with = "prompt_file")]
+    pub(super) prompt: Option<String>,
+    /// Path to a markdown/text file containing the research topic.
+    #[arg(long, conflicts_with = "prompt")]
+    pub(super) prompt_file: Option<PathBuf>,
+    /// Optional output file path to write the final Markdown report.
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+    /// Repeatable file to attach natively to Gemini Web.
+    #[arg(long = "attach", value_name = "FILE")]
+    pub(super) attachments: Vec<PathBuf>,
+    /// Optional candidate Gemini Web model(s), comma-separated or repeatable.
+    #[arg(long = "web-model")]
+    pub(super) web_models: Vec<String>,
+    /// Overall timeout in seconds (default 1200 = 20 minutes).
+    #[arg(long, default_value_t = 1200)]
+    pub(super) timeout_sec: u64,
+    /// Disable automatic clicking of the Deep Research "Start research" confirmation button.
+    #[arg(long)]
+    pub(super) no_auto_confirm: bool,
+    /// Keep the Gemini browser tab open after completion.
+    #[arg(long)]
+    pub(super) keep_tab: bool,
+    /// Output format on stdout (json or markdown).
+    #[arg(long, value_enum, default_value_t = CliFormat::Json)]
+    pub(super) format: CliFormat,
+    /// Local Chrome DevTools Protocol (CDP) port (used when no broker URL is set).
+    #[arg(long, default_value_t = 9222)]
+    pub(super) cdp_port: u16,
+    /// Optional TOML file overriding built-in Gemini Web DOM selectors.
+    #[arg(long)]
+    pub(super) selectors: Option<PathBuf>,
+    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    #[arg(long)]
+    pub(super) broker_url: Option<String>,
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable.
+    #[arg(long)]
+    pub(super) broker_fallback_url: Option<String>,
+    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    #[arg(long)]
+    pub(super) broker_token: Option<String>,
+    /// Path to a file containing the remote Chrome Broker Bearer token.
+    #[arg(long)]
+    pub(super) broker_token_file: Option<PathBuf>,
+    /// Logical workstation identifier sent to the remote Chrome Broker.
+    #[arg(long)]
+    pub(super) client_id: Option<String>,
+}
+
+#[derive(Args)]
+pub(super) struct ImagineArgs {
+    /// Inline image generation prompt.
+    #[arg(long, conflicts_with = "prompt_file")]
+    pub(super) prompt: Option<String>,
+    /// Path to a text file containing the image generation prompt.
+    #[arg(long, conflicts_with = "prompt")]
+    pub(super) prompt_file: Option<PathBuf>,
+    /// Exact output file path for a single generated image (e.g. ./hero.png).
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+    /// Output directory for generated images when --output is omitted (default current dir).
+    #[arg(long, default_value = ".")]
+    pub(super) output_dir: PathBuf,
+    /// Repeatable reference image/file to attach natively to Gemini Web.
+    #[arg(long = "attach", value_name = "FILE")]
+    pub(super) attachments: Vec<PathBuf>,
+    /// Optional candidate Gemini Web model(s), comma-separated or repeatable.
+    #[arg(long = "web-model")]
+    pub(super) web_models: Vec<String>,
+    /// Overall timeout in seconds (default 180).
+    #[arg(long, default_value_t = 180)]
+    pub(super) timeout_sec: u64,
+    /// Keep the Gemini browser tab open after completion.
+    #[arg(long)]
+    pub(super) keep_tab: bool,
+    /// Output format on stdout (json or markdown/text).
+    #[arg(long, value_enum, default_value_t = CliFormat::Json)]
+    pub(super) format: CliFormat,
+    /// Local Chrome DevTools Protocol (CDP) port (used when no broker URL is set).
+    #[arg(long, default_value_t = 9222)]
+    pub(super) cdp_port: u16,
+    /// Optional TOML file overriding built-in Gemini Web DOM selectors.
+    #[arg(long)]
+    pub(super) selectors: Option<PathBuf>,
+    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    #[arg(long)]
+    pub(super) broker_url: Option<String>,
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable.
+    #[arg(long)]
+    pub(super) broker_fallback_url: Option<String>,
+    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    #[arg(long)]
+    pub(super) broker_token: Option<String>,
+    /// Path to a file containing the remote Chrome Broker Bearer token.
+    #[arg(long)]
+    pub(super) broker_token_file: Option<PathBuf>,
+    /// Logical workstation identifier sent to the remote Chrome Broker.
+    #[arg(long)]
+    pub(super) client_id: Option<String>,
 }
 
 #[derive(Args)]

@@ -812,6 +812,7 @@ async fn execute_prepared_remote(
         continue_chat: opts.continue_chat,
         chat_url: saved_session.as_ref().map(|s| s.chat_url.clone()),
         ui_mode: opts.ui_mode.clone(),
+        web_tool: None,
         web_model_candidates: opts.web_model_candidates.clone(),
         attachments: Vec::new(),
         queue_wait_sec: DEFAULT_QUEUE_WAIT_SEC,

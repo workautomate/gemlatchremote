@@ -38,9 +38,10 @@ use tokio_util::sync::CancellationToken;
 use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
 use crate::delegate::is_specific_gemini_chat_url;
 use crate::gemini_dom::{
-    DomSelectors, PageProbe, attach_files, ensure_ui_mode, ensure_web_model_candidates, probe_page,
-    probe_unblocked_page, read_last_reply, send_follow_up, send_prompt, ui_mode_matches,
-    web_model_matches,
+    DomSelectors, PageProbe, WebToolKind, activate_web_tool, attach_files,
+    click_start_research_plan, ensure_ui_mode, ensure_web_model_candidates,
+    extract_generated_images, probe_page, probe_unblocked_page, read_deep_research_report,
+    read_last_reply, send_follow_up, send_prompt, ui_mode_matches, web_model_matches,
 };
 
 use super::{BrokerConfig, IpCidr};
@@ -402,6 +403,14 @@ pub async fn run_broker_server(
         .route("/broker/v1/sessions", post(handle_acquire_session))
         .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
         .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
+        .route(
+            "/broker/v1/sessions/{id}/confirm-research",
+            post(handle_confirm_research),
+        )
+        .route(
+            "/broker/v1/sessions/{id}/images",
+            get(handle_extract_images),
+        )
         .route("/broker/v1/sessions/{id}", delete(handle_release_session))
         .route(
             "/broker/v1/cooldowns",
@@ -964,6 +973,35 @@ async fn setup_session_on_tab(
         baseline_replies = verify.reply_count;
     }
 
+    // 5b. Activate optional specialized Gemini Web tool (Deep Research / Create image).
+    if let Some(raw_tool) = req.web_tool.as_deref() {
+        let Some(tool) = WebToolKind::parse(raw_tool) else {
+            return Err(broker_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_web_tool",
+                format!("unsupported web_tool '{raw_tool}'"),
+                None,
+            ));
+        };
+        match activate_web_tool(&cdp, &state.selectors, tool).await {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!(
+                    "gemlatch broker WARNING: web_tool '{}' control not found in Gemini UI; continuing with prompt",
+                    tool.as_str()
+                );
+            }
+            Err(e) => {
+                return Err(broker_err(
+                    StatusCode::BAD_GATEWAY,
+                    "dom_error",
+                    format!("failed to activate web_tool '{}': {e}", tool.as_str()),
+                    None,
+                ));
+            }
+        }
+    }
+
     // 6. Stage attachments (0600) -> attach via CDP -> automatically delete on scope exit.
     if !req.attachments.is_empty() {
         let staged =
@@ -1024,6 +1062,8 @@ async fn setup_session_on_tab(
 struct ProbeQuery {
     #[serde(default)]
     include_reply: bool,
+    #[serde(default)]
+    deep_research: bool,
 }
 
 async fn handle_probe_session(
@@ -1061,7 +1101,13 @@ async fn handle_probe_session(
             )
         })?;
     let last_reply = if query.include_reply {
-        read_last_reply(&cdp_guard, &state.selectors).await.ok()
+        if query.deep_research {
+            read_deep_research_report(&cdp_guard, &state.selectors)
+                .await
+                .ok()
+        } else {
+            read_last_reply(&cdp_guard, &state.selectors).await.ok()
+        }
     } else {
         None
     };
@@ -1117,6 +1163,68 @@ async fn handle_nudge_session(
             )
         })?;
     Ok(Json(NudgeSessionResponse { ok: true }))
+}
+
+async fn handle_confirm_research(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<ConfirmResearchResponse>, (StatusCode, Json<BrokerErrorBody>)> {
+    let cdp = {
+        let mut guard = state.sessions.lock().await;
+        let Some(session) = guard.get_mut(&session_id) else {
+            return Err(broker_err(
+                StatusCode::NOT_FOUND,
+                "session_not_found",
+                format!("unknown or expired broker session '{session_id}'"),
+                None,
+            ));
+        };
+        session.expires_at_unix = unix_now().saturating_add(session.ttl_sec);
+        session.cdp.clone()
+    };
+
+    let cdp_guard = cdp.lock().await;
+    let clicked = click_start_research_plan(&cdp_guard).await.map_err(|e| {
+        broker_err(
+            StatusCode::BAD_GATEWAY,
+            "confirm_research_failed",
+            format!("CDP confirm research failed: {e}"),
+            None,
+        )
+    })?;
+    Ok(Json(ConfirmResearchResponse { clicked }))
+}
+
+async fn handle_extract_images(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Json<ExtractImagesResponse>, (StatusCode, Json<BrokerErrorBody>)> {
+    let cdp = {
+        let mut guard = state.sessions.lock().await;
+        let Some(session) = guard.get_mut(&session_id) else {
+            return Err(broker_err(
+                StatusCode::NOT_FOUND,
+                "session_not_found",
+                format!("unknown or expired broker session '{session_id}'"),
+                None,
+            ));
+        };
+        session.expires_at_unix = unix_now().saturating_add(session.ttl_sec);
+        session.cdp.clone()
+    };
+
+    let cdp_guard = cdp.lock().await;
+    let images = extract_generated_images(&cdp_guard, 128)
+        .await
+        .map_err(|e| {
+            broker_err(
+                StatusCode::BAD_GATEWAY,
+                "extract_images_failed",
+                format!("CDP extract images failed: {e}"),
+                None,
+            )
+        })?;
+    Ok(Json(ExtractImagesResponse { session_id, images }))
 }
 
 #[derive(Deserialize)]
@@ -1511,6 +1619,14 @@ mod tests {
             .route("/broker/v1/sessions", post(handle_acquire_session))
             .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
             .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
+            .route(
+                "/broker/v1/sessions/{id}/confirm-research",
+                post(handle_confirm_research),
+            )
+            .route(
+                "/broker/v1/sessions/{id}/images",
+                get(handle_extract_images),
+            )
             .route("/broker/v1/sessions/{id}", delete(handle_release_session))
             .route(
                 "/broker/v1/cooldowns",
@@ -1572,6 +1688,7 @@ mod tests {
                     continue_chat: false,
                     chat_url: None,
                     ui_mode: None,
+                    web_tool: None,
                     web_model_candidates: vec!["Neon".into()],
                     attachments: Vec::new(),
                     queue_wait_sec: 5,
@@ -1709,6 +1826,7 @@ mod tests {
                     continue_chat: false,
                     chat_url: None,
                     ui_mode: None,
+                    web_tool: None,
                     web_model_candidates: Vec::new(),
                     attachments: Vec::new(),
                     queue_wait_sec: 5,

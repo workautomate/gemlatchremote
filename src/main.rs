@@ -612,6 +612,136 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Some(Commands::Research(args)) => {
+            let prompt = match (args.prompt, args.prompt_file) {
+                (Some(text), None) if !text.trim().is_empty() => text,
+                (None, Some(path)) => match std::fs::read_to_string(&path) {
+                    Ok(content) if !content.trim().is_empty() => content,
+                    Ok(_) => {
+                        eprintln!("gemlatch research: prompt file is empty");
+                        std::process::exit(1);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "gemlatch research: failed to read {}: {err}",
+                            path.display()
+                        );
+                        std::process::exit(1);
+                    }
+                },
+                _ => {
+                    eprintln!("gemlatch research: provide --prompt <TEXT> or --prompt-file <PATH>");
+                    std::process::exit(1);
+                }
+            };
+            let user_cfg = load_user_config();
+            let web_model_candidates = if !args.web_models.is_empty() {
+                parse_web_model_candidates(&args.web_models)
+            } else {
+                Vec::new()
+            };
+            let broker_token =
+                resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
+            let broker_url = resolve_effective_broker_url(
+                args.broker_url,
+                args.broker_fallback_url,
+                &user_cfg,
+                broker_token.as_deref(),
+            )
+            .await;
+            let client_id = args
+                .client_id
+                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| user_cfg.client_id.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let format = match args.format {
+                CliFormat::Json => gemlatch::web_tools::WebToolOutputFormat::Json,
+                CliFormat::Markdown => gemlatch::web_tools::WebToolOutputFormat::Text,
+            };
+            let code = gemlatch::web_tools::run_research(gemlatch::web_tools::ResearchOptions {
+                prompt,
+                output: args.output,
+                attachments: args.attachments,
+                web_model_candidates,
+                timeout_sec: args.timeout_sec,
+                auto_confirm: !args.no_auto_confirm,
+                keep_tab: args.keep_tab,
+                format,
+                cdp_port: args.cdp_port,
+                selectors_path: args.selectors,
+                broker_url,
+                broker_token,
+                client_id,
+            })
+            .await;
+            std::process::exit(code);
+        }
+        Some(Commands::Imagine(args)) => {
+            let prompt = match (args.prompt, args.prompt_file) {
+                (Some(text), None) if !text.trim().is_empty() => text,
+                (None, Some(path)) => match std::fs::read_to_string(&path) {
+                    Ok(content) if !content.trim().is_empty() => content,
+                    Ok(_) => {
+                        eprintln!("gemlatch imagine: prompt file is empty");
+                        std::process::exit(1);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "gemlatch imagine: failed to read {}: {err}",
+                            path.display()
+                        );
+                        std::process::exit(1);
+                    }
+                },
+                _ => {
+                    eprintln!("gemlatch imagine: provide --prompt <TEXT> or --prompt-file <PATH>");
+                    std::process::exit(1);
+                }
+            };
+            let user_cfg = load_user_config();
+            let web_model_candidates = if !args.web_models.is_empty() {
+                parse_web_model_candidates(&args.web_models)
+            } else {
+                Vec::new()
+            };
+            let broker_token =
+                resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
+            let broker_url = resolve_effective_broker_url(
+                args.broker_url,
+                args.broker_fallback_url,
+                &user_cfg,
+                broker_token.as_deref(),
+            )
+            .await;
+            let client_id = args
+                .client_id
+                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| user_cfg.client_id.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let format = match args.format {
+                CliFormat::Json => gemlatch::web_tools::WebToolOutputFormat::Json,
+                CliFormat::Markdown => gemlatch::web_tools::WebToolOutputFormat::Text,
+            };
+            let code = gemlatch::web_tools::run_imagine(gemlatch::web_tools::ImagineOptions {
+                prompt,
+                output: args.output,
+                output_dir: args.output_dir,
+                attachments: args.attachments,
+                web_model_candidates,
+                timeout_sec: args.timeout_sec,
+                keep_tab: args.keep_tab,
+                format,
+                cdp_port: args.cdp_port,
+                selectors_path: args.selectors,
+                broker_url,
+                broker_token,
+                client_id,
+            })
+            .await;
+            std::process::exit(code);
+        }
         Some(Commands::Task { action }) => {
             let code = match action {
                 TaskAction::ProbeCdp {

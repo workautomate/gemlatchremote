@@ -18,6 +18,9 @@
   - 首包响应超时与生成停滞检测（支持自动 `nudge` 恢复与可见错误横幅识别中止）。
   - 提供 `/broker/v1/health`（存活）与 `/broker/v1/ready`（CDP 就绪）双探针。
 - **安全加固**：常量时间 Bearer 鉴权、基于 `CF-Connecting-IP` / `X-Forwarded-For` 的 IP 防爆破限流（`429`）、防 CRLF 注入校验、子进程自动清洗敏感环境变量、跨机模型冷却表与孤立会话 TTL 回收。
+- **原生支持 Deep Research 与生图（无需本地 MCP 网关）**：
+  - `gemlatch research`：自动激活 Gemini Web Deep Research、**自动确认研究方案（点击 Start research）**并等待完整报告落盘为 Markdown。
+  - `gemlatch imagine`：自动激活 Create image（Imagen），**在 Chrome 会话上下文内直接提取图片字节**（规避 `lh3.googleusercontent.com` 外链 403）并经 Broker 回传保存到本地。
 - **Windows 宿主机自愈脚本套件**：开箱即用的 PowerShell 5.1 兼容脚本，覆盖防后台节流 Chrome 启动、精准僵尸进程清理、Chrome + Broker + `cloudflared` 统一看门狗与开机计划任务托管。
 
 ---
@@ -96,6 +99,16 @@ gemlatch doctor
 ```bash
 gemlatch --root /path/to/your/repo --enable-delegate
 gemlatch delegate --task "检查当前模块并补充单元测试"
+```
+
+直接调用 Deep Research 或生图（走 `config.toml` 配置的局域网/Cloudflare Broker，无需启动本地 MCP 网关）：
+
+```bash
+# Deep Research（自动点击 Start research 确认研究方案，完成后写入 Markdown）
+gemlatch research --prompt "调研 2026 年 Rust 异步运行时与零拷贝网络框架演进" --output ./report.md
+
+# 生图（Chrome 会话内提取原图，经 Broker 回传落盘，支持 --attach 参考图）
+gemlatch imagine --prompt "极简工业风室内设计效果图，冷白光与拉丝不锈钢" --output ./design.png
 ```
 
 ---

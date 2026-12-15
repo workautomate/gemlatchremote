@@ -22,4 +22,5 @@ mod symbols;
 pub mod task_bus;
 pub mod tools;
 mod typescript;
+pub mod web_tools;
 pub mod write_fence;

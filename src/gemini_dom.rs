@@ -1418,6 +1418,391 @@ pub async fn attach_files(
     }
 }
 
+/// Specialized Gemini Web tools activated via the composer chip or "Upload & tools" drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebToolKind {
+    DeepResearch,
+    CreateImage,
+}
+
+impl WebToolKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deep_research" | "deep-research" | "deep research" | "research" => {
+                Some(Self::DeepResearch)
+            }
+            "create_image" | "create-image" | "create image" | "image" | "imagine" => {
+                Some(Self::CreateImage)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DeepResearch => "deep_research",
+            Self::CreateImage => "create_image",
+        }
+    }
+
+    fn match_tokens(self) -> &'static [&'static str] {
+        match self {
+            Self::DeepResearch => &["deep research", "深度研究"],
+            Self::CreateImage => &[
+                "create image",
+                "create images",
+                "generate image",
+                "生成图片",
+                "建立圖片",
+                "制作图片",
+            ],
+        }
+    }
+}
+
+/// Image extracted directly inside Chrome (preserving Google session cookies so
+/// `lh3.googleusercontent.com` does not return HTTP 403).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExtractedImage {
+    pub filename: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    pub content_base64: String,
+}
+
+/// Activate a specialized Gemini Web tool (`Deep Research` or `Create image`)
+/// either from a directly visible composer chip or inside the "Upload & tools" drawer.
+/// Returns `Ok(true)` if the tool was already active or clicked, `Ok(false)` if not found.
+pub async fn activate_web_tool(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    tool: WebToolKind,
+) -> Result<bool, DomError> {
+    prepare_interactive_focus(cdp).await?;
+    let tokens_json = serde_json::to_string(tool.match_tokens()).unwrap_or_else(|_| "[]".into());
+    let upload_json = serde_json::to_string(&selectors.upload_button).unwrap_or_else(|_| "[]".into());
+
+    // Step 1: check if tool chip/button is directly visible on the page.
+    let direct_js = format!(
+        r#"(() => {{
+            const tokens = {tokens_json};
+            const isVisible = (el) => {{
+                if (!el) return false;
+                const s = window.getComputedStyle(el);
+                if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4;
+            }};
+            const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const candidates = document.querySelectorAll('button, toolbox-drawer-item, [role="button"], [role="menuitem"]');
+            for (const el of candidates) {{
+                if (!isVisible(el)) continue;
+                const txt = norm(el.innerText || el.textContent || el.getAttribute('aria-label'));
+                if (!txt || txt.length > 80) continue;
+                if (tokens.some(t => txt === t || txt.startsWith(t))) {{
+                    const pressed = el.getAttribute('aria-pressed') === 'true' || el.classList.contains('is-selected') || el.classList.contains('selected');
+                    if (pressed) return 'already';
+                    el.click();
+                    return 'clicked';
+                }}
+            }}
+            return 'not_found';
+        }})()"#
+    );
+    let direct = cdp.eval_json(&direct_js).await?;
+    if matches!(direct.as_str(), Some("already") | Some("clicked")) {
+        if direct.as_str() == Some("clicked") {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        return Ok(true);
+    }
+
+    // Step 2: open "Upload & tools" / Tools drawer and click matching drawer item.
+    let open_drawer_js = format!(
+        r#"(() => {{
+            const sels = {upload_json}.concat([
+                'button[aria-label*="Tools"]',
+                'button[aria-label*="tools"]',
+                'button[aria-label*="工具"]',
+                'toolbox-drawer button'
+            ]);
+            const isVisible = (el) => {{
+                if (!el) return false;
+                const s = window.getComputedStyle(el);
+                if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4;
+            }};
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const el of els) {{
+                    if (isVisible(el)) {{
+                        el.click();
+                        return true;
+                    }}
+                }}
+            }}
+            return false;
+        }})()"#
+    );
+    let opened = cdp
+        .eval_json(&open_drawer_js)
+        .await?
+        .as_bool()
+        .unwrap_or(false);
+    if !opened {
+        return Ok(false);
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let pick_drawer_js = format!(
+        r#"(() => {{
+            const tokens = {tokens_json};
+            const isVisible = (el) => {{
+                if (!el) return false;
+                const s = window.getComputedStyle(el);
+                if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4;
+            }};
+            const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const sels = [
+                'toolbox-drawer-item',
+                '.cdk-overlay-container gem-menu-item',
+                '.cdk-overlay-container [role="menuitem"]',
+                '.cdk-overlay-container button',
+                'gem-menu-item',
+                '[role="menuitem"]',
+                'button'
+            ];
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const el of els) {{
+                    if (!isVisible(el)) continue;
+                    const txt = norm(el.innerText || el.textContent || el.getAttribute('aria-label'));
+                    if (!txt || txt.length > 100) continue;
+                    if (tokens.some(t => txt === t || txt.startsWith(t) || txt.includes(t))) {{
+                        el.click();
+                        return true;
+                    }}
+                }}
+            }}
+            return false;
+        }})()"#
+    );
+    let picked = cdp
+        .eval_json(&pick_drawer_js)
+        .await?
+        .as_bool()
+        .unwrap_or(false);
+    if picked {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    } else {
+        let _ = cdp.press_key("Escape", "Escape", 27).await;
+    }
+    Ok(picked)
+}
+
+/// Click the Gemini Deep Research plan confirmation button ("Start research" / "开始研究")
+/// if currently visible and enabled. Returns `Ok(true)` when clicked.
+pub async fn click_start_research_plan(cdp: &CdpClient) -> Result<bool, DomError> {
+    let js = r#"(() => {
+        const isVisible = (el) => {
+            if (!el) return false;
+            const s = window.getComputedStyle(el);
+            if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 10 && r.height > 10;
+        };
+        const isDisabled = (el) =>
+            Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
+        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const exactTokens = ['start research', '开始研究', '開始研究'];
+
+        const byTestId = document.querySelectorAll('button[data-test-id="confirm-button"]');
+        for (const el of byTestId) {
+            if (!isVisible(el) || isDisabled(el)) continue;
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+            el.click();
+            return true;
+        }
+        const buttons = document.querySelectorAll('button, [role="button"]');
+        for (const el of buttons) {
+            if (!isVisible(el) || isDisabled(el)) continue;
+            if (el.closest('pre, code')) continue;
+            const txt = norm(el.innerText || el.textContent || el.getAttribute('aria-label'));
+            if (exactTokens.includes(txt)) {
+                el.scrollIntoView({ block: 'center', inline: 'center' });
+                el.click();
+                return true;
+            }
+        }
+        return false;
+    })()"#;
+    Ok(cdp.eval_json(js).await?.as_bool().unwrap_or(false))
+}
+
+/// Read the final Deep Research report text, checking dedicated Deep Research
+/// immersive/report containers first before falling back to `read_last_reply`.
+pub async fn read_deep_research_report(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+) -> Result<String, DomError> {
+    let js = r#"(() => {
+        const sels = [
+            'deep-research-immersive-panel .markdown',
+            'deep-research-immersive-panel',
+            'extended-response-panel .markdown',
+            'extended-response-panel',
+            '[data-test-id*="deep-research"] .markdown',
+            'structured-content-container .markdown',
+            'message-content .markdown'
+        ];
+        const isVisible = (el) => {
+            if (!el) return false;
+            const s = window.getComputedStyle(el);
+            if (s.display === 'none' || s.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 20 && r.height > 20;
+        };
+        let best = '';
+        for (const sel of sels) {
+            let els = [];
+            try { els = Array.from(document.querySelectorAll(sel)); } catch (_) {}
+            for (const el of els) {
+                if (!isVisible(el)) continue;
+                const txt = (el.innerText || '').trim();
+                if (txt.length > best.length) {
+                    best = txt;
+                }
+            }
+        }
+        return best;
+    })()"#;
+    let dedicated = cdp
+        .eval_json(js)
+        .await?
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let standard = read_last_reply(cdp, selectors).await.unwrap_or_default();
+    if dedicated.len() >= standard.len() && !dedicated.is_empty() {
+        Ok(dedicated)
+    } else {
+        Ok(standard)
+    }
+}
+
+/// Extract generated images directly inside Chrome (using `fetch(..., {credentials: 'include'})`
+/// with offscreen `<canvas>` fallback) so authenticated `lh3.googleusercontent.com` images
+/// are retrieved without HTTP 403 errors.
+pub async fn extract_generated_images(
+    cdp: &CdpClient,
+    min_dimension: u32,
+) -> Result<Vec<ExtractedImage>, DomError> {
+    let min_dim = min_dimension.max(32);
+    let js = format!(
+        r#"(async () => {{
+            const minDim = {min_dim};
+            const sels = [
+                'generated-image img',
+                'single-image img',
+                '.response-content img',
+                'model-response img',
+                'message-content img',
+                'img[src*="lh3.googleusercontent.com"]',
+                'img[src*="googleusercontent.com/gg"]',
+                'img[src*="googleapis.com"]',
+                'img[src^="blob:"]',
+                'img[src^="data:image/"]'
+            ];
+            const seen = new Set();
+            const imgs = [];
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const img of els) {{
+                    const src = img.currentSrc || img.src || '';
+                    if (!src || seen.has(src)) continue;
+                    const alt = (img.alt || '').toLowerCase();
+                    if (alt.includes('avatar') || alt.includes('profile picture')) continue;
+                    if (src.includes('googleusercontent.com/a/') || src.includes('/a-/')) continue;
+                    const w = img.naturalWidth || 0;
+                    const h = img.naturalHeight || 0;
+                    if (w < minDim || h < minDim) continue;
+                    seen.add(src);
+                    imgs.push({{ img, src, w, h }});
+                }}
+            }}
+            const blobToDataUrl = (blob) => new Promise((resolve, reject) => {{
+                const reader = new FileReader();
+                reader.onloadend = () => resolve(String(reader.result || ''));
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            }});
+            const parseDataUrl = (dataUrl) => {{
+                const m = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl || '');
+                if (!m) return null;
+                return {{ mime: m[1].toLowerCase(), b64: m[2] }};
+            }};
+            const extForMime = (mime) => {{
+                if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+                if (mime.includes('webp')) return 'webp';
+                return 'png';
+            }};
+            const out = [];
+            let totalB64 = 0;
+            const maxB64 = 22 * 1024 * 1024;
+            for (const item of imgs.slice(-8)) {{
+                let parsed = null;
+                if (item.src.startsWith('data:image/')) {{
+                    parsed = parseDataUrl(item.src);
+                }} else {{
+                    try {{
+                        const resp = await fetch(item.src, {{ credentials: 'include' }});
+                        if (resp.ok) {{
+                            const blob = await resp.blob();
+                            const dataUrl = await blobToDataUrl(blob);
+                            parsed = parseDataUrl(dataUrl);
+                        }}
+                    }} catch (_) {{}}
+                    if (!parsed) {{
+                        try {{
+                            const c = document.createElement('canvas');
+                            c.width = item.w;
+                            c.height = item.h;
+                            const ctx = c.getContext('2d');
+                            if (ctx) {{
+                                ctx.drawImage(item.img, 0, 0);
+                                parsed = parseDataUrl(c.toDataURL('image/png'));
+                            }}
+                        }} catch (_) {{}}
+                    }}
+                }}
+                if (!parsed || !parsed.b64) continue;
+                if (totalB64 + parsed.b64.length > maxB64) break;
+                totalB64 += parsed.b64.length;
+                const idx = out.length + 1;
+                out.push({{
+                    filename: `gemini_image_${{idx}}.${{extForMime(parsed.mime)}}`,
+                    mime_type: parsed.mime,
+                    width: item.w,
+                    height: item.h,
+                    content_base64: parsed.b64
+                }});
+            }}
+            return out;
+        }})()"#
+    );
+    let val = cdp.eval_json(&js).await?;
+    let images: Vec<ExtractedImage> = serde_json::from_value(val).unwrap_or_default();
+    Ok(images)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1596,5 +1981,23 @@ attachment_preview = [".my-preview"]
     fn disabled_option_helper_filters_upsell_test_ids() {
         assert!(DISABLED_OPTION_HELPER.contains("data-test-id"));
         assert!(DISABLED_OPTION_HELPER.contains("upsell"));
+    }
+
+    #[test]
+    fn web_tool_kind_parses_aliases() {
+        assert_eq!(
+            WebToolKind::parse("deep_research"),
+            Some(WebToolKind::DeepResearch)
+        );
+        assert_eq!(
+            WebToolKind::parse("deep-research"),
+            Some(WebToolKind::DeepResearch)
+        );
+        assert_eq!(
+            WebToolKind::parse("create_image"),
+            Some(WebToolKind::CreateImage)
+        );
+        assert_eq!(WebToolKind::parse("imagine"), Some(WebToolKind::CreateImage));
+        assert_eq!(WebToolKind::parse("unknown"), None);
     }
 }
