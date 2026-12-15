@@ -673,9 +673,9 @@ async fn dispatch_tool(
         "batch_read" => {
             text_output(core.bounded_text(core.batch_read_inner(arguments(args)?, &cancel)))
         }
-        "batch_query" => text_output(
-            core.bounded_text(core.batch_query_inner(arguments(args)?, cancel).await),
-        ),
+        "batch_query" => {
+            text_output(core.bounded_text(core.batch_query_inner(arguments(args)?, cancel).await))
+        }
         "read_image" => ToolOutput::blocks(core.read_image_inner(arguments(args)?, &cancel)),
         "git_diff" => text_output(core.git_diff_inner(arguments(args)?, cancel).await),
         "shell_exec" => ToolOutput::json(core.shell_exec(arguments(args)?, cancel).await),

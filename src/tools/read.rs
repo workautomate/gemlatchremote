@@ -26,11 +26,8 @@ const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 impl AgentTools {
     pub async fn batch_query(&self, args: BatchQueryArgs) -> String {
-        self.bounded_text(
-            self.batch_query_inner(args, CancellationToken::new())
-                .await,
-        )
-        .text
+        self.bounded_text(self.batch_query_inner(args, CancellationToken::new()).await)
+            .text
     }
 
     pub(super) async fn batch_query_inner(
