@@ -35,11 +35,29 @@ pub struct GitDiffArgs {
     pub max_bytes: Option<usize>,
 }
 
+/// Deep read-only Git sandboxing flags: disables hooks, fsmonitor, ext protocol,
+/// external diff drivers, and credential helpers across Linux/macOS/Windows.
+pub(crate) const GIT_SANDBOX_ARGS: &[&str] = &[
+    "-c",
+    "core.hooksPath=",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "diff.external=",
+];
+
 pub(crate) fn git(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(strip_verbatim_prefix(root))
         .args(["--no-pager", "-c", "core.quotePath=false"])
+        .args(GIT_SANDBOX_ARGS)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
     // Do not let inherited repository selectors redirect this tool to another workspace.

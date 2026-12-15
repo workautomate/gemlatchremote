@@ -422,6 +422,9 @@ impl AllowlistExecutor {
             });
         }
         let mut command = Command::new(&preset.program);
+        if program_name(&preset.program) == "git" {
+            command.args(crate::git_diff::GIT_SANDBOX_ARGS);
+        }
         command
             .args(&final_args)
             .current_dir(strip_verbatim_prefix(workdir))
