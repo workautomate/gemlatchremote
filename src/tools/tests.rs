@@ -804,4 +804,17 @@ mod mcp_tests {
             serialized.len()
         );
     }
+
+    #[test]
+    fn tool_output_json_compacts_pretty_payload_and_preserves_error_flag() {
+        let ok = crate::tools::ToolOutput::json(
+            "{\n  \"status\": \"ok\",\n  \"count\": 2\n}".to_owned(),
+        );
+        assert!(!ok.is_error);
+        let text = ok.content[0].as_text().unwrap().text.as_str();
+        assert_eq!(text, "{\"count\":2,\"status\":\"ok\"}");
+
+        let err = crate::tools::ToolOutput::json("{\n  \"error\": \"boom\"\n}".to_owned());
+        assert!(err.is_error);
+    }
 }
