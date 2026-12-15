@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, model::*, service::RequestContext};
@@ -193,6 +193,7 @@ pub struct McpServer {
     allow_shell_exec: bool,
     enable_delegate: bool,
     allow_read_image: bool,
+    write_paused: Arc<AtomicBool>,
 }
 
 struct HeartbeatGuard {
@@ -261,6 +262,7 @@ impl McpServer {
             allow_shell_exec,
             enable_delegate,
             allow_read_image,
+            write_paused: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -276,7 +278,18 @@ impl McpServer {
             allow_shell_exec: options.allow_shell_exec,
             enable_delegate: options.enable_delegate,
             allow_read_image: options.allow_read_image,
+            write_paused: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Whether the emergency write-pause brake is currently engaged.
+    pub fn is_write_paused(&self) -> bool {
+        self.write_paused.load(Ordering::Relaxed)
+    }
+
+    /// Engage or release the emergency write-pause brake.
+    pub fn set_write_paused(&self, paused: bool) {
+        self.write_paused.store(paused, Ordering::Relaxed);
     }
 
     pub fn core(&self) -> Arc<AgentTools> {
@@ -364,6 +377,18 @@ impl McpServer {
                 "unknown tool",
                 None,
             ));
+        }
+        let is_mutating = matches!(
+            request.name.as_ref(),
+            "safe_patch" | "scoped_exec" | "shell_exec" | "rollback_last"
+        );
+        if is_mutating && self.is_write_paused() {
+            let uses_json = request.name == "shell_exec";
+            let output = ToolOutput::failure(
+                "423 Locked: workspace writes are paused via /ui; resume via POST /local/resume",
+                uses_json,
+            );
+            return Ok(CallToolResult::error(output.content).into());
         }
         let core = self.core();
         let heartbeat = core

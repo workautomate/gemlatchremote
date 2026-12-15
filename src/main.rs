@@ -26,6 +26,8 @@ mod server;
 #[cfg(test)]
 #[path = "main/tests.rs"]
 mod tests;
+#[path = "main/ui.rs"]
+mod ui;
 
 use auth::*;
 use cli::*;

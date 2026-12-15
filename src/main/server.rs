@@ -365,7 +365,29 @@ pub(super) fn app_with_max_mcp_body(
                     "unrestricted_fs": unrestricted_fs,
                     "active_task_id": bus.as_ref().and_then(|b| b.active_task_id()),
                     "in_flight_calls": bus.as_ref().map_or(0, |b| b.in_flight_calls()),
+                    "write_paused": state.server.is_write_paused(),
                 }))
+            }),
+        )
+        .route(
+            "/ui",
+            get(|| async { axum::response::Html(super::ui::render_console_html()) }),
+        )
+        .route(
+            "/local/pause",
+            post(|State(state): State<LocalAppState>| async move {
+                state.server.set_write_paused(true);
+                (
+                    StatusCode::LOCKED,
+                    Json(json!({ "status": "paused", "write_paused": true })),
+                )
+            }),
+        )
+        .route(
+            "/local/resume",
+            post(|State(state): State<LocalAppState>| async move {
+                state.server.set_write_paused(false);
+                Json(json!({ "status": "active", "write_paused": false }))
             }),
         )
         .route(
