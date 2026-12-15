@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::git_diff::GitDiffArgs;
 use crate::shell::Shell;
 use crate::task_bus::ReportStatus;
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -42,6 +43,26 @@ pub struct ReadItem {
 #[serde(deny_unknown_fields)]
 pub struct BatchReadArgs {
     pub items: Vec<ReadItem>,
+}
+
+/// A single heterogeneous read-only operation inside `batch_query`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BatchQueryOp {
+    Search(CodeSearchArgs),
+    Outline(CodeOutlineArgs),
+    Read(BatchReadArgs),
+    Snapshot(WorkspaceSnapshotArgs),
+    GitDiff(GitDiffArgs),
+}
+
+/// Run up to 8 heterogeneous read-only operations in a single MCP roundtrip.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BatchQueryArgs {
+    pub ops: Vec<BatchQueryOp>,
+    /// Shared output byte cap across all ops (default: server response limit).
+    pub max_total_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

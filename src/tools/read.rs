@@ -12,7 +12,8 @@ use rmcp::model::ContentBlock;
 use tokio_util::sync::CancellationToken;
 
 use super::args::{
-    BatchReadArgs, CodeOutlineArgs, CodeSearchArgs, ReadImageArgs, WorkspaceSnapshotArgs,
+    BatchQueryArgs, BatchQueryOp, BatchReadArgs, CodeOutlineArgs, CodeSearchArgs, ReadImageArgs,
+    WorkspaceSnapshotArgs,
 };
 use super::helpers::{clip_chars, poisoned, problem, read_lossy, read_text, walk};
 use super::{AgentTools, GitDiffArgs, MAX_FILE_BYTES, TRUNCATED, ToolResult, ToolText};
@@ -24,6 +25,71 @@ const DEFAULT_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 impl AgentTools {
+    pub async fn batch_query(&self, args: BatchQueryArgs) -> String {
+        self.bounded_text(self.batch_query_inner(args, CancellationToken::new()).await)
+            .text
+    }
+
+    pub(super) async fn batch_query_inner(
+        &self,
+        args: BatchQueryArgs,
+        cancel: CancellationToken,
+    ) -> ToolResult<ToolText> {
+        if args.ops.is_empty() {
+            return Err(problem("batch_query requires at least one op"));
+        }
+        if args.ops.len() > 8 {
+            return Err(problem("batch_query accepts at most 8 ops per call"));
+        }
+        let total_cap = args
+            .max_total_bytes
+            .unwrap_or(self.response_bytes)
+            .clamp(2048, self.response_bytes.saturating_mul(2));
+        let per_op_cap = (total_cap / args.ops.len()).max(512);
+        let mut out = String::new();
+        let mut redacted = 0usize;
+        for (idx, op) in args.ops.into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(problem("batch_query cancelled"));
+            }
+            let (label, res): (&str, ToolResult<ToolText>) = match op {
+                BatchQueryOp::Search(a) => ("search", self.code_search_inner(a, &cancel)),
+                BatchQueryOp::Outline(a) => ("outline", self.code_outline_inner(a, &cancel)),
+                BatchQueryOp::Read(a) => ("read", self.batch_read_inner(a, &cancel)),
+                BatchQueryOp::Snapshot(a) => {
+                    ("snapshot", self.workspace_snapshot_inner(a, &cancel).await)
+                }
+                BatchQueryOp::GitDiff(a) => {
+                    ("git_diff", Ok(self.git_diff_inner(a, cancel.clone()).await))
+                }
+            };
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!("=== [OP {} : {label}] ===\n", idx + 1));
+            match res {
+                Ok(tt) => {
+                    redacted += tt.redacted;
+                    out.push_str(&truncate_utf8(&tt.text, per_op_cap, TRUNCATED));
+                }
+                Err(err) => {
+                    let msg = self.redactor.redact(TextKind::Source, &err.to_string());
+                    out.push_str(&format!("[ERROR] {msg}"));
+                }
+            }
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            if out.len() >= total_cap {
+                break;
+            }
+        }
+        Ok(ToolText {
+            text: truncate_utf8(&out, total_cap, TRUNCATED),
+            redacted,
+        })
+    }
+
     pub async fn workspace_snapshot(&self, args: WorkspaceSnapshotArgs) -> String {
         self.bounded_text(
             self.workspace_snapshot_inner(args, &CancellationToken::new())
