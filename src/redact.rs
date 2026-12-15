@@ -82,6 +82,8 @@ struct Rule {
     replacement: &'static str,
     /// Values of capture group 2 that are structural literals, not secrets.
     keep_values: &'static [&'static str],
+    /// Fast ASCII case-insensitive substring prefilter; empty means always run.
+    anchors: &'static [&'static str],
 }
 
 /// YAML/TOML literals that may legitimately be bound to a secret-looking key.
@@ -109,18 +111,29 @@ const KEY_NAME: &str = r"(?:[A-Za-z_][A-Za-z0-9_\-]*)?(?:(?:api|access|secret|pr
 // `>`), a variable reference (`$`) or a comment marker.
 const VALUE_CHARS: &str = r#"[^\s;{}\[\]&*|>!'"\x60$~]"#;
 
+const KV_ANCHORS: &[&str] = &["key", "secret", "token", "pass", "cred"];
+
 fn rule(pattern: String, replacement: &'static str) -> Rule {
     Rule {
         regex: Regex::new(&pattern)
             .unwrap_or_else(|error| panic!("static redaction rule: {error}")),
         replacement,
         keep_values: &[],
+        anchors: &[],
+    }
+}
+
+impl Rule {
+    fn with_anchors(mut self, anchors: &'static [&'static str]) -> Self {
+        self.anchors = anchors;
+        self
     }
 }
 
 fn key_value_rule(pattern: String, replacement: &'static str) -> Rule {
     Rule {
         keep_values: NON_SECRET_VALUES,
+        anchors: KV_ANCHORS,
         ..rule(pattern, replacement)
     }
 }
@@ -145,7 +158,14 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
         format!(r#"(?i)(\b{KEY_NAME}"?[ \t]*[:=][ \t]*){unquoted}"#),
         "${1}[REDACTED]",
     )];
-    let kv_literal = vec![literal('"'), literal('\'')];
+    let escaped_literal = key_value_rule(
+        format!(
+            r#"(?i)(\b{KEY_NAME}\\"[ \t]*:[ \t]*\\")([^"\\\r\n]{{{min},}})(\\")"#,
+            min = SOURCE_LITERAL_MIN_LEN
+        ),
+        "${1}[REDACTED]${3}",
+    );
+    let kv_literal = vec![literal('"'), literal('\''), escaped_literal];
     let kv_env = vec![key_value_rule(
         format!(
             r#"(?im)^(?:export[ \t]+)?(\b{KEY_NAME}"?[ \t]*[:=][ \t]*)("[^"\n]+"|'[^'\n]+'|{VALUE_CHARS}{{4,}})"#
@@ -159,41 +179,50 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
     Rules {
         high: vec![
             rule(
-                r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b".into(),
-                "[REDACTED:AWS_ACCESS_KEY_ID]",
-            ),
+                r"(^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}\b".into(),
+                "${1}[REDACTED:AWS_ACCESS_KEY_ID]",
+            )
+            .with_anchors(&["AKIA", "ASIA"]),
             rule(
-                r"\bgh[pousr]_[A-Za-z0-9]{36,251}\b".into(),
-                "[REDACTED:GITHUB_TOKEN]",
-            ),
+                r"(^|[^A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{36,251}\b".into(),
+                "${1}[REDACTED:GITHUB_TOKEN]",
+            )
+            .with_anchors(&["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]),
             rule(
-                r"\bgithub_pat_[A-Za-z0-9_]{82}".into(),
-                "[REDACTED:GITHUB_TOKEN]",
-            ),
+                r"(^|[^A-Za-z0-9])github_pat_[A-Za-z0-9_]{82}".into(),
+                "${1}[REDACTED:GITHUB_TOKEN]",
+            )
+            .with_anchors(&["github_pat_"]),
             rule(
                 r"\bsk-(?:ant-[A-Za-z0-9_\-]{0,32})?[A-Za-z0-9_\-]{20,}\b".into(),
                 "[REDACTED:API_KEY]",
-            ),
+            )
+            .with_anchors(&["sk-"]),
             rule(
                 r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b".into(),
                 "[REDACTED:STRIPE_KEY]",
-            ),
+            )
+            .with_anchors(&["sk_live_", "sk_test_", "rk_live_", "rk_test_"]),
             rule(
-                r"\bAIza[0-9A-Za-z_\-]{35}\b".into(),
-                "[REDACTED:GOOGLE_API_KEY]",
-            ),
+                r"(^|[^A-Za-z0-9])AIza[0-9A-Za-z_\-]{35}\b".into(),
+                "${1}[REDACTED:GOOGLE_API_KEY]",
+            )
+            .with_anchors(&["AIza"]),
             rule(
-                r"\bxox[abprs]-[A-Za-z0-9\-]{10,}\b".into(),
-                "[REDACTED:SLACK_TOKEN]",
-            ),
+                r"(^|[^A-Za-z0-9])xox[abprs]-[A-Za-z0-9\-]{10,}\b".into(),
+                "${1}[REDACTED:SLACK_TOKEN]",
+            )
+            .with_anchors(&["xox"]),
             rule(
                 r#"(?i)(\bauthorization["']?[ \t]*[:=][ \t]*["']?[ \t]*(?:bearer|basic)[ \t]+)[A-Za-z0-9._~+/=\-]{8,}"#.into(),
                 "${1}[REDACTED:AUTH]",
-            ),
+            )
+            .with_anchors(&["authorization"]),
             rule(
                 r#"(?i)\b([a-z][a-z0-9+.\-]+://)[^\s/:@"'{}<>\[\]\\|]+:[^\s/:@"'{}<>\[\]\\|]+@"#.into(),
                 "${1}[REDACTED]:[REDACTED]@",
-            ),
+            )
+            .with_anchors(&["://"]),
         ],
         kv_config,
         kv_literal,
@@ -561,7 +590,26 @@ pub fn introduces_placeholder(old_str: &str, new_str: &str) -> bool {
     false
 }
 
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|window| window.eq_ignore_ascii_case(n))
+}
+
 fn apply<'a>(rule: &Rule, text: Cow<'a, str>, hits: &mut usize) -> Cow<'a, str> {
+    if !rule.anchors.is_empty()
+        && !rule
+            .anchors
+            .iter()
+            .any(|anchor| contains_ascii_ignore_case(text.as_ref(), anchor))
+    {
+        return text;
+    }
     let mut count = 0usize;
     let output = rule.regex.replace_all(text.as_ref(), |caps: &Captures| {
         if let Some(value) = caps.get(2)
@@ -1210,5 +1258,18 @@ mod tests {
         assert!(!introduces_placeholder("x = [REDACTED]", "x = [REDACTED]"));
         assert!(!introduces_placeholder("a = 1", "a = 2"));
         assert!(!introduces_placeholder("a [REDACTED] b", "a b"));
+    }
+
+    #[test]
+    fn glued_tokens_and_json_escaped_secrets_are_redacted() {
+        let glued = format!("prefix_{}1234567890abcdef1234567890abcdef1234", "ghp_");
+        let (redacted_glued, hits) = redactor().redact_counted(TextKind::Output, &glued);
+        assert_eq!(hits, 1);
+        assert_eq!(redacted_glued, "prefix_[REDACTED:GITHUB_TOKEN]");
+
+        let escaped = r#"{\"api_key\":\"super_secret_value_1234567890\"}"#;
+        let (redacted_escaped, esc_hits) = redactor().redact_counted(TextKind::Source, escaped);
+        assert_eq!(esc_hits, 1);
+        assert_eq!(redacted_escaped, r#"{\"api_key\":\"[REDACTED]\"}"#);
     }
 }
