@@ -100,19 +100,11 @@ def _verify_modes(exe, log, allowlist, base):
     process, health = _spawn_server(exe, safe_root, allowlist, safe_port, safe_key, False)
     try:
         key = safe_key.read_text(encoding="ascii").strip()
-<<<<<<< HEAD
-        assert health["tools"] == 12, health
+        assert health["tools"] == 13, health
         assert health.get("shell_exec") is False, health
         reply = _rpc_port(safe_port, key, "tools/list")
         names = [tool["name"] for tool in reply["result"]["tools"]]
-        assert len(names) == 12 and "shell_exec" not in names, names
-=======
-        assert health["tools"] == 9, health
-        assert health.get("shell_exec") is False, health
-        reply = _rpc_port(safe_port, key, "tools/list")
-        names = [tool["name"] for tool in reply["result"]["tools"]]
-        assert len(names) == 9 and "shell_exec" not in names, names
->>>>>>> d59b3e1 (test: update delegate_bus and http_smoke tool counts for batch_query)
+        assert len(names) == 13 and "shell_exec" not in names, names
         reply = _rpc_port(
             safe_port, key, "tools/call",
             {"name": "shell_exec", "arguments": {"command": "echo should-not-run"}},
@@ -135,19 +127,11 @@ def _verify_modes(exe, log, allowlist, base):
     )
     try:
         key = enabled_key.read_text(encoding="ascii").strip()
-<<<<<<< HEAD
-        assert health["tools"] == 13, health
+        assert health["tools"] == 14, health
         assert health.get("shell_exec") is True, health
         reply = _rpc_port(enabled_port, key, "tools/list")
         names = [tool["name"] for tool in reply["result"]["tools"]]
-        assert len(names) == 13 and "shell_exec" in names, names
-=======
-        assert health["tools"] == 10, health
-        assert health.get("shell_exec") is True, health
-        reply = _rpc_port(enabled_port, key, "tools/list")
-        names = [tool["name"] for tool in reply["result"]["tools"]]
-        assert len(names) == 10 and "shell_exec" in names, names
->>>>>>> d59b3e1 (test: update delegate_bus and http_smoke tool counts for batch_query)
+        assert len(names) == 14 and "shell_exec" in names, names
         command = "[Console]::WriteLine('ok')" if sys.platform == "win32" else "printf 'ok\\n'"
         reply = _rpc_port(
             enabled_port, key, "tools/call",
@@ -248,11 +232,7 @@ def _run(args):
         log("Private URL and key: REDACTED; all requests go directly to 127.0.0.1")
         body, _ = request("GET", "/health")
         health = json.loads(body)
-<<<<<<< HEAD
-        assert health["tools"] == 13
-=======
-        assert health["tools"] == 10
->>>>>>> d59b3e1 (test: update delegate_bus and http_smoke tool counts for batch_query)
+        assert health["tools"] == 14
         assert health.get("shell_exec") is True, health
         log("GET /health -> 200 " + body.decode())
         for header in ["X-Forwarded-For", "CF-Connecting-IP", "X-Real-IP"]:
@@ -288,24 +268,14 @@ def _run(args):
         log("notifications/initialized -> 202")
         tools = rpc("tools/list")["tools"]
         names = [
-<<<<<<< HEAD
-            "workspace_snapshot", "code_outline", "code_search", "batch_read", "git_diff",
-            "safe_patch", "scoped_exec", "shell_exec", "rollback_last",
-            "job_submit", "job_status", "job_list", "job_cancel",
-        ]
-        assert [tool["name"] for tool in tools] == names, tools
-        assert len(tools) == 13
-        log("tools/list -> 200; exactly 13 tools; no session required")
-        ro_names = {"workspace_snapshot", "code_outline", "code_search", "batch_read", "git_diff", "job_status", "job_list"}
-=======
             "workspace_snapshot", "code_outline", "code_search", "batch_read", "batch_query",
             "git_diff", "safe_patch", "scoped_exec", "shell_exec", "rollback_last",
+            "job_submit", "job_status", "job_list", "job_cancel",
         ]
-        assert [tool["name"] for tool in tools] == names, tools
-        assert len(tools) == 10
-        log("tools/list -> 200; exactly 10 tools; no session required")
-        ro_names = {"workspace_snapshot", "code_outline", "code_search", "batch_read", "batch_query", "git_diff"}
->>>>>>> d59b3e1 (test: update delegate_bus and http_smoke tool counts for batch_query)
+        assert [tool["name"] for tool in tools] == names
+        assert len(tools) == 14
+        log("tools/list -> 200; exactly 14 tools; no session required")
+        ro_names = {"workspace_snapshot", "code_outline", "code_search", "batch_read", "batch_query", "git_diff", "job_status", "job_list"}
         for tool in tools:
             annotations = tool["annotations"]
             is_ro = tool["name"] in ro_names
@@ -348,11 +318,7 @@ def _run(args):
         log("RUSTSEC-2026-0650 payload handled by MCP; process remains healthy")
         # Exercise tunnel-style headers only against our loopback server.
         forwarded = rpc("tools/list", extra_headers={"Host": "tunnel.example", "X-Forwarded-For": "1.2.3.4"})
-<<<<<<< HEAD
-        assert len(forwarded["tools"]) == 13
-=======
-        assert len(forwarded["tools"]) == 10
->>>>>>> d59b3e1 (test: update delegate_bus and http_smoke tool counts for batch_query)
+        assert len(forwarded["tools"]) == 14
         log("Authenticated MCP with public Host + forwarding header -> 200 (local simulation, not an actual tunnel)")
         request("POST", endpoint, {}, {"Origin": "https://untrusted.example"}, expected=403)
         log("Authenticated MCP with untrusted Origin -> 403")
