@@ -189,6 +189,8 @@ pub struct PageProbe {
     pub ui_mode: Option<String>,
     #[serde(default)]
     pub web_model: Option<String>,
+    #[serde(default)]
+    pub transient_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -307,6 +309,13 @@ async fn probe_page_inner(
             const alertText = alertNodes.map(n => (n.innerText || '').toLowerCase()).join(' ');
             const captcha = isSorryUrl || hasCaptchaFrame || /unusual traffic|verify (?:that )?you are human|人机验证/.test(alertText);
             const rateLimited = /too many requests|rate[- ]limit|usage limit|reached (?:your|the) .*limit|limit for .* reached|请求过于频繁|超出.{{0,12}}(?:限额|限制)|达到.{{0,12}}(?:上限|限额)/.test(alertText);
+            const errNodes = Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],snack-bar-container,.error-message,[data-test-id*="error"]'))
+                .filter(n => isVis(n) && !n.closest('model-response,message-content,user-query'));
+            const errTextRaw = errNodes.map(n => (n.innerText || '').trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
+            const transientError = (!loginRedirect && !captcha && !rateLimited
+                && /something went wrong|there was an error|network error|unable to process|connection (?:lost|failed)|try again later|出了点问题|发生错误|网络错误|请重试/i.test(errTextRaw))
+                ? errTextRaw.slice(0, 160)
+                : null;
             let retryAfter = 0;
             if (rateLimited) {{
                 const timing = alertText.match(/(?:try again in|retry (?:in|after)|wait|请等待|后重试)\s*(.*)/)?.[1] || alertText;
@@ -365,6 +374,7 @@ async fn probe_page_inner(
                 last_reply: {full_reply},
                 ui_mode: uiMode,
                 web_model: webModel,
+                transient_error: transientError,
             }};
         }})()"#
     );

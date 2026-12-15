@@ -39,10 +39,12 @@ use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
 use crate::delegate::is_specific_gemini_chat_url;
 use crate::gemini_dom::{
     DomSelectors, PageProbe, attach_files, ensure_ui_mode, ensure_web_model_candidates, probe_page,
-    read_last_reply, send_follow_up, send_prompt,
+    probe_unblocked_page, read_last_reply, send_follow_up, send_prompt, ui_mode_matches,
+    web_model_matches,
 };
 
 use super::BrokerConfig;
+use super::client::retry_backoff_with_jitter;
 use super::protocol::*;
 
 const TOKEN_LENGTH: usize = 43;
@@ -396,6 +398,7 @@ pub async fn run_broker_server(
 
     let app = Router::new()
         .route("/broker/v1/health", get(handle_health))
+        .route("/broker/v1/ready", get(handle_ready))
         .route("/broker/v1/sessions", post(handle_acquire_session))
         .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
         .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
@@ -509,7 +512,7 @@ async fn require_bearer(
     Ok(next.run(request).await)
 }
 
-async fn handle_health(State(state): State<Arc<BrokerState>>) -> Json<BrokerHealthResponse> {
+async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse {
     let cdp_reachable = list_targets(state.config.cdp_port, Duration::from_secs(2))
         .await
         .is_ok();
@@ -526,7 +529,7 @@ async fn handle_health(State(state): State<Arc<BrokerState>>) -> Json<BrokerHeal
             })
             .collect()
     };
-    Json(BrokerHealthResponse {
+    BrokerHealthResponse {
         ok: true,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         cdp_port: state.config.cdp_port,
@@ -535,7 +538,23 @@ async fn handle_health(State(state): State<Arc<BrokerState>>) -> Json<BrokerHeal
         active_sessions,
         queue_depth: state.waiting_count.load(Ordering::Relaxed),
         cooldowns: state.active_cooldowns(),
-    })
+    }
+}
+
+async fn handle_health(State(state): State<Arc<BrokerState>>) -> Json<BrokerHealthResponse> {
+    Json(build_health_response(&state).await)
+}
+
+async fn handle_ready(
+    State(state): State<Arc<BrokerState>>,
+) -> (StatusCode, Json<BrokerHealthResponse>) {
+    let body = build_health_response(&state).await;
+    let status = if body.cdp_reachable {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body))
 }
 
 async fn handle_get_cooldowns(State(state): State<Arc<BrokerState>>) -> Json<CooldownsResponse> {
@@ -633,51 +652,122 @@ async fn handle_acquire_session(
     };
 
     // 3. Reuse an existing matching Gemini chat tab when continue_chat=true, otherwise open a fresh tab.
+    // For fresh tabs, retry once with jittered backoff if pre-send page setup hits a transient error.
     let requested_url = if req.continue_chat {
         req.chat_url.as_deref().unwrap_or(GEMINI_APP_URL)
     } else {
         GEMINI_APP_URL
     };
-    let mut reused_target = None;
-    if req.continue_chat
-        && is_specific_gemini_chat_url(requested_url)
-        && let Ok(targets) = list_targets(state.config.cdp_port, Duration::from_secs(3)).await
-    {
-        reused_target = targets
-            .into_iter()
-            .find(|t| t.target_type == "page" && t.url == requested_url);
-    }
-    let (target, opened_new_tab) = match reused_target {
-        Some(existing) => (existing, false),
-        None => {
-            let opened = open_tab(state.config.cdp_port, requested_url, Duration::from_secs(5))
-                .await
-                .map_err(|e| {
-                    broker_err(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "cdp_unavailable",
-                        format!(
-                            "Chrome CDP on 127.0.0.1:{} unavailable: {e}",
-                            state.config.cdp_port
-                        ),
-                        None,
-                    )
-                })?;
-            (opened, true)
+    let max_attempts = if req.continue_chat { 1 } else { 2 };
+    for attempt in 0..max_attempts {
+        let mut reused_target = None;
+        if req.continue_chat
+            && is_specific_gemini_chat_url(requested_url)
+            && let Ok(targets) = list_targets(state.config.cdp_port, Duration::from_secs(3)).await
+        {
+            reused_target = targets
+                .into_iter()
+                .find(|t| t.target_type == "page" && t.url == requested_url);
         }
-    };
+        let (target, opened_new_tab) = match reused_target {
+            Some(existing) => (existing, false),
+            None => {
+                match open_tab(state.config.cdp_port, requested_url, Duration::from_secs(5)).await {
+                    Ok(opened) => (opened, true),
+                    Err(e) => {
+                        if attempt + 1 < max_attempts {
+                            tokio::time::sleep(retry_backoff_with_jitter(attempt, 1200, 3000))
+                                .await;
+                            continue;
+                        }
+                        return Err(broker_err(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "cdp_unavailable",
+                            format!(
+                                "Chrome CDP on 127.0.0.1:{} unavailable: {e}",
+                                state.config.cdp_port
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+        };
 
-    let mut tab_guard = TabGuard::new(state.config.cdp_port, target.id.clone(), opened_new_tab);
-    setup_session_on_tab(
-        &state,
-        &req,
-        &effective_models,
-        &target,
-        opened_new_tab,
-        permit,
-        &mut tab_guard,
-    )
-    .await
+        let mut tab_guard = TabGuard::new(state.config.cdp_port, target.id.clone(), opened_new_tab);
+        match setup_session_on_tab(
+            &state,
+            &req,
+            &effective_models,
+            &target,
+            opened_new_tab,
+            &mut tab_guard,
+        )
+        .await
+        {
+            Ok(SetupOutcome::Blocked(response)) => {
+                return Ok((StatusCode::OK, Json(response)));
+            }
+            Ok(SetupOutcome::Ready {
+                response,
+                cdp,
+                ttl_sec,
+                expires_at_unix,
+            }) => {
+                let active = ActiveSession {
+                    session_id: response.session_id.clone(),
+                    client_id: req.client_id.clone(),
+                    task_id: req.task_id.clone(),
+                    mention: req.mention.clone(),
+                    target_id: target.id.clone(),
+                    opened_new_tab,
+                    cdp: Arc::new(AsyncMutex::new(cdp)),
+                    ttl_sec,
+                    expires_at_unix,
+                    _permit: permit,
+                };
+                state
+                    .sessions
+                    .lock()
+                    .await
+                    .insert(response.session_id.clone(), active);
+                tab_guard.disarm();
+                return Ok((StatusCode::CREATED, Json(response)));
+            }
+            Err((_status, body))
+                if attempt + 1 < max_attempts
+                    && opened_new_tab
+                    && matches!(
+                        body.0.error.as_str(),
+                        "cdp_unavailable" | "dom_error" | "send_failed"
+                    ) =>
+            {
+                eprintln!(
+                    "gemlatch broker WARNING: fresh tab setup failed ({}: {}); retrying on a new tab",
+                    body.0.error, body.0.message
+                );
+                drop(tab_guard);
+                tokio::time::sleep(retry_backoff_with_jitter(attempt, 1200, 3000)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(broker_err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "cdp_unavailable",
+        "failed to initialize Gemini Web session after retry",
+        None,
+    ))
+}
+
+enum SetupOutcome {
+    Blocked(AcquireSessionResponse),
+    Ready {
+        response: AcquireSessionResponse,
+        cdp: CdpClient,
+        ttl_sec: u64,
+        expires_at_unix: u64,
+    },
 }
 
 async fn setup_session_on_tab(
@@ -686,9 +776,8 @@ async fn setup_session_on_tab(
     effective_models: &[String],
     target: &crate::cdp::CdpTarget,
     opened_new_tab: bool,
-    permit: OwnedSemaphorePermit,
     tab_guard: &mut TabGuard,
-) -> Result<(StatusCode, Json<AcquireSessionResponse>), (StatusCode, Json<BrokerErrorBody>)> {
+) -> Result<SetupOutcome, (StatusCode, Json<BrokerErrorBody>)> {
     let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
         return Err(broker_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -747,22 +836,19 @@ async fn setup_session_on_tab(
         if blocked.kind == BlockedKind::ApprovalCard {
             tab_guard.disarm();
         }
-        return Ok((
-            StatusCode::OK,
-            Json(AcquireSessionResponse {
-                session_id,
-                target_id: target.id.clone(),
-                chat_url: probe.url,
-                opened_new_tab,
-                ui_mode: probe.ui_mode,
-                web_model: probe.web_model,
-                baseline_replies: probe.reply_count,
-                blocked: Some(blocked),
-            }),
-        ));
+        return Ok(SetupOutcome::Blocked(AcquireSessionResponse {
+            session_id,
+            target_id: target.id.clone(),
+            chat_url: probe.url,
+            opened_new_tab,
+            ui_mode: probe.ui_mode,
+            web_model: probe.web_model,
+            baseline_replies: probe.reply_count,
+            blocked: Some(blocked),
+        }));
     }
 
-    // 5. Apply optional UI mode & filtered web model gates.
+    // 5. Apply optional UI mode & filtered web model gates, then verify pre-send.
     let mut active_ui_mode = probe.ui_mode.clone();
     if let Some(expected_mode) = req.ui_mode.as_deref() {
         let observed = ensure_ui_mode(&cdp, &state.selectors, expected_mode)
@@ -790,6 +876,55 @@ async fn setup_session_on_tab(
                 )
             })?;
         active_model = Some(observed);
+    }
+    let mut baseline_replies = probe.reply_count;
+    if req.ui_mode.is_some() || !effective_models.is_empty() {
+        let verify = probe_unblocked_page(&cdp, &state.selectors)
+            .await
+            .map_err(|e| {
+                broker_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "dom_error",
+                    format!("pre-send gate verification probe failed: {e}"),
+                    None,
+                )
+            })?;
+        if let Some(expected_mode) = req.ui_mode.as_deref()
+            && (!req.continue_chat || verify.ui_mode.is_some())
+            && !ui_mode_matches(verify.ui_mode.as_deref(), expected_mode)
+        {
+            return Err(broker_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "gate_mismatch",
+                format!(
+                    "pre-send verification failed for ui_mode '{expected_mode}' (observed: {:?})",
+                    verify.ui_mode
+                ),
+                None,
+            ));
+        }
+        if !effective_models.is_empty()
+            && !effective_models
+                .iter()
+                .any(|c| web_model_matches(verify.web_model.as_deref(), c))
+        {
+            return Err(broker_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "gate_mismatch",
+                format!(
+                    "pre-send verification failed for web_model {:?} (observed: {:?})",
+                    effective_models, verify.web_model
+                ),
+                None,
+            ));
+        }
+        if verify.ui_mode.is_some() {
+            active_ui_mode = verify.ui_mode;
+        }
+        if verify.web_model.is_some() {
+            active_model = verify.web_model;
+        }
+        baseline_replies = verify.reply_count;
     }
 
     // 6. Stage attachments (0600) -> attach via CDP -> automatically delete on scope exit.
@@ -830,32 +965,22 @@ async fn setup_session_on_tab(
     let ttl_sec = req.ttl_sec.clamp(30, 3600);
     let expires_at_unix = unix_now().saturating_add(ttl_sec);
     let response = AcquireSessionResponse {
-        session_id: session_id.clone(),
+        session_id,
         target_id: target.id.clone(),
         chat_url: probe.url,
         opened_new_tab,
         ui_mode: active_ui_mode,
         web_model: active_model,
-        baseline_replies: probe.reply_count,
+        baseline_replies,
         blocked: None,
     };
 
-    let active = ActiveSession {
-        session_id: session_id.clone(),
-        client_id: req.client_id.clone(),
-        task_id: req.task_id.clone(),
-        mention: req.mention.clone(),
-        target_id: target.id.clone(),
-        opened_new_tab,
-        cdp: Arc::new(AsyncMutex::new(cdp)),
+    Ok(SetupOutcome::Ready {
+        response,
+        cdp,
         ttl_sec,
         expires_at_unix,
-        _permit: permit,
-    };
-    state.sessions.lock().await.insert(session_id, active);
-    tab_guard.disarm();
-
-    Ok((StatusCode::CREATED, Json(response)))
+    })
 }
 
 #[derive(Deserialize)]
@@ -1344,6 +1469,7 @@ mod tests {
         });
         let app = Router::new()
             .route("/broker/v1/health", get(handle_health))
+            .route("/broker/v1/ready", get(handle_ready))
             .route("/broker/v1/sessions", post(handle_acquire_session))
             .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
             .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
@@ -1580,5 +1706,25 @@ mod tests {
             .unwrap_err();
         assert!(matches!(trunc_err, BrokerClientError::Protocol(_)));
         let _ = trunc_srv.await;
+    }
+
+    #[tokio::test]
+    async fn ready_endpoint_returns_503_when_cdp_is_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let (app, token) = test_broker_router(dir.path(), &token_file);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = BrokerClient::new(&addr.to_string(), token).unwrap();
+        let err = client.ready(Duration::from_secs(3)).await.unwrap_err();
+        assert!(matches!(
+            err,
+            BrokerClientError::HttpStatus { status: 503, .. }
+        ));
+        server.abort();
     }
 }

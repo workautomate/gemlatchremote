@@ -37,6 +37,8 @@ use super::{
 };
 
 const DEFAULT_READY_TIMEOUT_SEC: u64 = 60;
+const DEFAULT_FIRST_ACTIVITY_TIMEOUT_SEC: u64 = 45;
+const DEFAULT_STALL_TIMEOUT_SEC: u64 = 120;
 
 pub(super) fn parse_ready_timeout_secs(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
@@ -48,6 +50,24 @@ fn resolve_ready_timeout() -> Duration {
     Duration::from_secs(parse_ready_timeout_secs(
         std::env::var("GEMLATCH_READY_TIMEOUT_SEC").ok().as_deref(),
     ))
+}
+
+fn resolve_first_activity_timeout() -> Duration {
+    let secs = std::env::var("GEMLATCH_FIRST_ACTIVITY_TIMEOUT_SEC")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_FIRST_ACTIVITY_TIMEOUT_SEC)
+        .clamp(15, 300);
+    Duration::from_secs(secs)
+}
+
+fn resolve_stall_timeout() -> Duration {
+    let secs = std::env::var("GEMLATCH_STALL_TIMEOUT_SEC")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_STALL_TIMEOUT_SEC)
+        .clamp(30, 600);
+    Duration::from_secs(secs)
 }
 
 struct DelegatePage<'a> {
@@ -454,10 +474,32 @@ pub(super) async fn prepare_delegate(
         })?;
         let client = crate::broker::BrokerClient::new(broker_url, token)
             .map_err(super::browser_backend::map_broker_error)?;
-        let broker_health = client
-            .health(Duration::from_secs(5))
-            .await
-            .map_err(super::browser_backend::map_broker_error)?;
+        let mut broker_health = None;
+        let mut last_health_err = None;
+        for attempt in 0..3 {
+            match client.health(Duration::from_secs(5)).await {
+                Ok(h) => {
+                    broker_health = Some(h);
+                    break;
+                }
+                Err(err) if attempt < 2 && err.is_retryable() => {
+                    last_health_err = Some(err);
+                    tokio::time::sleep(crate::broker::retry_backoff_with_jitter(
+                        attempt, 400, 2000,
+                    ))
+                    .await;
+                }
+                Err(err) => return Err(super::browser_backend::map_broker_error(err)),
+            }
+        }
+        let broker_health = match broker_health {
+            Some(h) => h,
+            None => {
+                return Err(super::browser_backend::map_broker_error(
+                    last_health_err.expect("health retry loop captured error"),
+                ));
+            }
+        };
         if !broker_health.cdp_reachable {
             return Err(DelegateError::new(
                 DelegateErrorKind::CdpUnavailable,
@@ -766,7 +808,7 @@ async fn execute_prepared_remote(
         client_id,
         task_id: task_id.clone(),
         mention: opts.mention.clone(),
-        trigger_text,
+        trigger_text: trigger_text.clone(),
         continue_chat: opts.continue_chat,
         chat_url: saved_session.as_ref().map(|s| s.chat_url.clone()),
         ui_mode: opts.ui_mode.clone(),
@@ -778,11 +820,12 @@ async fn execute_prepared_remote(
             .clamp(60, DEFAULT_SESSION_TTL_SEC.max(opts.timeout_sec)),
     };
 
+    // Keep outer HTTP deadline strictly larger than broker queue_wait_sec + tab setup/retry budget.
     let (mut backend, acquired) = match BrowserBackend::acquire_remote(
         client,
         req,
         &validated_attachments,
-        Duration::from_secs(DEFAULT_QUEUE_WAIT_SEC.saturating_add(60)),
+        Duration::from_secs(DEFAULT_QUEUE_WAIT_SEC.saturating_add(90)),
     )
     .await
     {
@@ -888,6 +931,14 @@ async fn execute_prepared_remote(
     let mut last_envelope: Option<TaskEnvelope> = None;
     let mut saved_partial_reply: Option<String> = None;
     let mut nudge_deadline: Option<Instant> = None;
+    let first_activity_timeout = resolve_first_activity_timeout();
+    let stall_timeout = resolve_stall_timeout();
+    let mut first_activity_seen = false;
+    let mut last_progress_at = Instant::now();
+    let mut last_reply_sig = (baseline_replies, 0usize, 0u32);
+    let mut recovery_nudge_sent = false;
+    let mut consecutive_probe_failures: usize = 0;
+    let mut stall_warned = false;
 
     let mut report = loop {
         let iter_started = Instant::now();
@@ -990,8 +1041,25 @@ async fn execute_prepared_remote(
         }
 
         let probed = match probe_res {
-            Ok(p) => p,
+            Ok(p) => {
+                consecutive_probe_failures = 0;
+                p
+            }
             Err(err) => {
+                if err.kind == DelegateErrorKind::CdpUnavailable && consecutive_probe_failures < 3 {
+                    consecutive_probe_failures += 1;
+                    eprintln!(
+                        "gemlatch delegate WARNING: transient remote probe failure ({consecutive_probe_failures}/3): {}; backing off before retry",
+                        err.message
+                    );
+                    tokio::time::sleep(crate::broker::retry_backoff_with_jitter(
+                        consecutive_probe_failures - 1,
+                        1000,
+                        5000,
+                    ))
+                    .await;
+                    continue;
+                }
                 let _ = cancel_remote(opts.port, &task_id, false).await;
                 backend.release(true).await;
                 return Err(err);
@@ -1078,6 +1146,80 @@ async fn execute_prepared_remote(
         });
         let has_new_reply = probed.probe.reply_count > baseline_replies
             && (read_only || probed.probe.last_reply_len > 0);
+        let reply_sig = (
+            probed.probe.reply_count,
+            probed.probe.last_reply_len,
+            probed.probe.last_reply_fingerprint,
+        );
+        if probed.probe.generating || has_new_reply || heartbeat_active {
+            first_activity_seen = true;
+        }
+        if reply_sig != last_reply_sig || heartbeat_active {
+            last_reply_sig = reply_sig;
+            last_progress_at = Instant::now();
+            stall_warned = false;
+        }
+        if !first_activity_seen
+            && !heartbeat_active
+            && !recovery_nudge_sent
+            && (probed.probe.transient_error.is_some()
+                || last_progress_at.elapsed() >= first_activity_timeout)
+        {
+            eprintln!(
+                "gemlatch delegate WARNING: no Gemini Web activity after {}s (transient_error={:?}); retrying trigger once",
+                last_progress_at.elapsed().as_secs(),
+                probed.probe.transient_error
+            );
+            recovery_nudge_sent = true;
+            last_progress_at = Instant::now();
+            let _ = backend.nudge(&trigger_text).await;
+            sleep_remainder(iter_started, Duration::from_millis(500)).await;
+            continue;
+        }
+        if probed.probe.generating
+            && !heartbeat_active
+            && last_progress_at.elapsed() >= stall_timeout
+        {
+            if !stall_warned {
+                eprintln!(
+                    "gemlatch delegate WARNING: Gemini Web output unchanged for {}s (transient_error={:?})",
+                    last_progress_at.elapsed().as_secs(),
+                    probed.probe.transient_error
+                );
+                stall_warned = true;
+            }
+            if let Some(err_banner) = probed.probe.transient_error.as_deref() {
+                let reason = format!(
+                    "Gemini Web stalled with visible error banner after {}s: {err_banner}",
+                    last_progress_at.elapsed().as_secs()
+                );
+                let blockers = [reason.clone()];
+                let _ = finalize_remote(
+                    opts.port,
+                    &task_id,
+                    FinalizeRemoteInput {
+                        blockers: &blockers,
+                        abort_inflight: true,
+                        ..FinalizeRemoteInput::new(TaskStatus::TimedOut, &reason)
+                    },
+                )
+                .await;
+                let reply = backend.probe(true).await.ok().and_then(|p| p.last_reply);
+                let ctx = ReportContext {
+                    task_id: &task_id,
+                    started,
+                    chat_url: Some(current_url),
+                    web_meta: &web_meta,
+                    requested_models: &opts.web_model_candidates,
+                    envelope: last_envelope.as_ref(),
+                    workspace_root: workspace_root.as_deref(),
+                    report_path_override: opts.report_path.as_deref(),
+                    redactor: &redactor,
+                };
+                backend.release(true).await;
+                break build_final_report(&ctx, TaskStatus::TimedOut, reply, Some(reason));
+            }
+        }
         if !stability.observe(&probed.probe, has_new_reply, heartbeat_active) {
             sleep_remainder(iter_started, Duration::from_millis(500)).await;
             continue;

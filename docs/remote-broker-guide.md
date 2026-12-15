@@ -49,13 +49,21 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
     --user-data-dir="$HOME/.gemlatch-chrome-profile" \
     "https://gemini.google.com/app"
   ```
-* **Windows (PowerShell)**：
+* **Windows (PowerShell，推荐使用内置脚本体系)**：
   ```powershell
-  & "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" `
-    --remote-debugging-port=9222 `
-    --user-data-dir="$env:LOCALAPPDATA\gemlatch-chrome-profile" `
-    "https://gemini.google.com/app"
+  # 1) 启动专用独立 Profile 的 Chrome（内置防后台节流、僵尸进程精准清理、每秒自动检测登录态）
+  .\scripts\start-chrome.ps1 -WaitForLogin
+
+  # 2) 单次前台启动 Broker（或直接用下方看门狗统一托管）
+  .\scripts\start-broker.ps1 -AutoStartChrome
+
+  # 3) 推荐：启动自愈看门狗（统一守护 Chrome CDP + Broker + 可选 cloudflared，带退避抖动与日志轮转）
+  .\scripts\watch-gemlatch.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
+
+  # 4) 可选：注册 Windows 登录自启计划任务（自动解除默认 3 天中止与电池供电限制）
+  .\scripts\install-windows-task.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
   ```
+  > 详细容错机制与同类项目对比参见 [故障稳定性与 Windows 宿主机改进方案](./resilience-improvement-plan.md) 与 [GitHub 同类项目调研](./github-ecosystem-research.md)。
 
 首次启动后，在 Chrome 窗口内登录你的 Google 账号并确认进入英文界面的 Gemini Web。
 

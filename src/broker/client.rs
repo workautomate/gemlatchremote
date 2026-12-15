@@ -40,6 +40,36 @@ pub enum BrokerClientError {
     Json(#[from] serde_json::Error),
 }
 
+impl BrokerClientError {
+    /// Returns true for transient transport, timeout, or reverse-proxy errors
+    /// (`cloudflared` / `Caddy` HTTP 502/503/504/520..=524) safe to retry for
+    /// idempotent requests.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Io(_) | Self::Timeout(_) => true,
+            Self::HttpStatus { status, .. } => matches!(*status, 502 | 503 | 504 | 520..=524),
+            _ => false,
+        }
+    }
+}
+
+/// Compute exponential backoff (`min(cap_ms, base_ms * 2^attempt)`) with ±30%
+/// random jitter to smooth reconnect bursts across reverse proxies.
+pub fn retry_backoff_with_jitter(attempt: usize, base_ms: u64, cap_ms: u64) -> Duration {
+    let shift = attempt.min(10) as u32;
+    let exp = base_ms.saturating_mul(1u64 << shift).min(cap_ms.max(1));
+    let spread = (exp * 30) / 100;
+    if spread == 0 {
+        return Duration::from_millis(exp.max(1));
+    }
+    let mut bytes = [0u8; 8];
+    rand::fill(&mut bytes);
+    let span = spread.saturating_mul(2).saturating_add(1);
+    let offset = u64::from_le_bytes(bytes) % span;
+    let jittered = exp.saturating_sub(spread).saturating_add(offset);
+    Duration::from_millis(jittered.max(1))
+}
+
 #[derive(Clone, Debug)]
 pub struct BrokerClient {
     use_tls: bool,
@@ -98,6 +128,14 @@ impl BrokerClient {
         timeout: Duration,
     ) -> Result<BrokerHealthResponse, BrokerClientError> {
         self.request_json("GET", "/broker/v1/health", Option::<&()>::None, timeout)
+            .await
+    }
+
+    pub async fn ready(
+        &self,
+        timeout: Duration,
+    ) -> Result<BrokerHealthResponse, BrokerClientError> {
+        self.request_json("GET", "/broker/v1/ready", Option::<&()>::None, timeout)
             .await
     }
 
@@ -625,5 +663,33 @@ mod tests {
         assert!(validate_session_id("brk_abc123").is_ok());
         assert!(validate_session_id("brk_abc\r\n").is_err());
         assert!(validate_session_id("../evil").is_err());
+    }
+
+    #[test]
+    fn retry_classification_and_jitter_bounds() {
+        assert!(BrokerClientError::Timeout(1000).is_retryable());
+        assert!(BrokerClientError::Io(io::Error::other("reset")).is_retryable());
+        for status in [502, 503, 504, 520, 522, 524] {
+            assert!(
+                BrokerClientError::HttpStatus {
+                    status,
+                    body: String::new(),
+                }
+                .is_retryable()
+            );
+        }
+        for status in [400, 401, 404, 409, 422, 429, 500] {
+            assert!(
+                !BrokerClientError::HttpStatus {
+                    status,
+                    body: String::new(),
+                }
+                .is_retryable()
+            );
+        }
+        for _ in 0..32 {
+            let d = retry_backoff_with_jitter(1, 500, 4000);
+            assert!(d >= Duration::from_millis(700) && d <= Duration::from_millis(1300));
+        }
     }
 }

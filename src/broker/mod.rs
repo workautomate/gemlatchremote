@@ -12,7 +12,7 @@ pub mod server;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-pub use client::{BrokerClient, BrokerClientError};
+pub use client::{BrokerClient, BrokerClientError, retry_backoff_with_jitter};
 pub use protocol::*;
 pub use server::run_broker_server;
 

@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 use crate::broker::{
     AcquireSessionRequest, AcquireSessionResponse, AttachmentPayload, BlockedInfo, BrokerClient,
-    BrokerClientError, ProbeSessionResponse, ReportCooldownRequest,
+    BrokerClientError, ProbeSessionResponse, ReportCooldownRequest, retry_backoff_with_jitter,
 };
 use crate::cdp::{CdpClient, close_tab};
 use crate::gemini_dom::{DomSelectors, PageProbe, probe_page, read_last_reply, send_follow_up};
@@ -105,11 +105,11 @@ impl BrowserBackend {
             Self::Remote {
                 client, session_id, ..
             } => {
+                const MAX_PROBE_RETRIES: usize = 4;
                 let mut last_err = None;
-                let backoffs = [Duration::from_millis(250), Duration::from_millis(500)];
-                for attempt in 0..=backoffs.len() {
+                for attempt in 0..=MAX_PROBE_RETRIES {
                     match client
-                        .probe_session(session_id, include_reply, Duration::from_secs(10))
+                        .probe_session(session_id, include_reply, Duration::from_secs(12))
                         .await
                     {
                         Ok(ProbeSessionResponse {
@@ -124,15 +124,9 @@ impl BrowserBackend {
                                 blocked,
                             });
                         }
-                        Err(err)
-                            if attempt < backoffs.len()
-                                && matches!(
-                                    err,
-                                    BrokerClientError::Io(_) | BrokerClientError::Timeout(_)
-                                ) =>
-                        {
+                        Err(err) if attempt < MAX_PROBE_RETRIES && err.is_retryable() => {
                             last_err = Some(err);
-                            tokio::time::sleep(backoffs[attempt]).await;
+                            tokio::time::sleep(retry_backoff_with_jitter(attempt, 400, 4000)).await;
                         }
                         Err(err) => return Err(map_broker_error(err)),
                     }
@@ -151,11 +145,26 @@ impl BrowserBackend {
                 .map_err(|e| DelegateError::new(DelegateErrorKind::CdpUnavailable, e.to_string())),
             Self::Remote {
                 client, session_id, ..
-            } => client
-                .nudge_session(session_id, text, Duration::from_secs(10))
-                .await
-                .map(|_| ())
-                .map_err(map_broker_error),
+            } => {
+                const MAX_NUDGE_RETRIES: usize = 2;
+                let mut last_err = None;
+                for attempt in 0..=MAX_NUDGE_RETRIES {
+                    match client
+                        .nudge_session(session_id, text, Duration::from_secs(12))
+                        .await
+                    {
+                        Ok(_) => return Ok(()),
+                        Err(err) if attempt < MAX_NUDGE_RETRIES && err.is_retryable() => {
+                            last_err = Some(err);
+                            tokio::time::sleep(retry_backoff_with_jitter(attempt, 300, 1500)).await;
+                        }
+                        Err(err) => return Err(map_broker_error(err)),
+                    }
+                }
+                Err(map_broker_error(
+                    last_err.expect("retry loop captured error"),
+                ))
+            }
         }
     }
 
@@ -166,16 +175,20 @@ impl BrowserBackend {
         reason: Option<String>,
     ) {
         if let Self::Remote { client, .. } = self {
-            let _ = client
-                .report_cooldown(
-                    &ReportCooldownRequest {
-                        model: model.to_owned(),
-                        retry_after_sec,
-                        reason,
-                    },
-                    Duration::from_secs(5),
-                )
-                .await;
+            let req = ReportCooldownRequest {
+                model: model.to_owned(),
+                retry_after_sec,
+                reason,
+            };
+            for attempt in 0..2 {
+                match client.report_cooldown(&req, Duration::from_secs(5)).await {
+                    Ok(_) => break,
+                    Err(err) if attempt == 0 && err.is_retryable() => {
+                        tokio::time::sleep(retry_backoff_with_jitter(0, 250, 1000)).await;
+                    }
+                    Err(_) => break,
+                }
+            }
         }
     }
 
@@ -196,13 +209,22 @@ impl BrowserBackend {
                 session_id,
                 opened_new_tab,
             } => {
-                let _ = client
-                    .release_session(
-                        &session_id,
-                        close_if_opened && opened_new_tab,
-                        Duration::from_secs(5),
-                    )
-                    .await;
+                for attempt in 0..2 {
+                    match client
+                        .release_session(
+                            &session_id,
+                            close_if_opened && opened_new_tab,
+                            Duration::from_secs(5),
+                        )
+                        .await
+                    {
+                        Ok(_) => break,
+                        Err(err) if attempt == 0 && err.is_retryable() => {
+                            tokio::time::sleep(retry_backoff_with_jitter(0, 250, 1000)).await;
+                        }
+                        Err(_) => break,
+                    }
+                }
             }
         }
     }

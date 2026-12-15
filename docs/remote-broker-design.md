@@ -60,7 +60,8 @@
 
 | 方法与路径 | 用途 | 关键请求/响应字段 |
 |---|---|---|
-| `GET /broker/v1/health` | 探活与容量检查 | 返回 `ok`, `version`, `cdp_port`, `cdp_reachable`, `active_sessions`, `max_concurrency`, `queue_depth`, `cooldowns` |
+| `GET /broker/v1/health` | 存活探针（Liveness）与容量检查 | 返回 `ok`, `version`, `cdp_port`, `cdp_reachable`, `active_sessions`, `max_concurrency`, `queue_depth`, `cooldowns` |
+| `GET /broker/v1/ready` | 就绪探针（Readiness） | 同上；本机 Chrome CDP 可达时返回 `200 OK`，不可达时返回 `503 Service Unavailable`，供看门狗与反代精准判活 |
 | `POST /broker/v1/sessions` | 申请浏览器槽位并发送触发词 | 入参：`client_id`, `task_id`, `mention`, `trigger_text`, `continue_chat`, `chat_url`, `ui_mode`, `web_model_candidates`, `attachments[]`, `queue_wait_sec`, `ttl_sec`；出参：`session_id`, `target_id`, `chat_url`, `ui_mode`, `web_model`, `baseline_replies`, `blocked` |
 | `GET /broker/v1/sessions/{id}/probe` | 轮询页面状态（供开发机 watchdog 并行监听） | 查询参数：`include_reply=true\|false`；返回 `PageProbe` + 可选 `last_reply` + `blocked_reason` |
 | `POST /broker/v1/sessions/{id}/nudge` | 发送一次跟进催促消息 | 入参：`text`；返回 `{ ok: true }` |
@@ -84,8 +85,8 @@
 
 ### 4.1 全局槽位互斥、防断连泄漏与防死锁（Lease TTL）
 * Broker 内部维护 `tokio::sync::Semaphore(max_concurrency)`（默认 `1`，防止多个任务互相抢占 Chrome 前台焦点）与活跃会话表 `sessions`。
-* `handle_acquire_session` 使用 RAII `TabGuard` 托管新开标签页：即使客户端在 `setup_session_on_tab` 期间断连导致 Future 被 Axum 取消，也会在 `Drop` 时自动异步关闭孤立标签页（仅在成功入表或遇到 `ApprovalCard` 需人工审批时 disarm）。
-* 每个会话携带 `ttl_sec`（默认 `600s`），开发机每次调用 `/probe` 会自动续期（且开发机 `BrowserBackend::probe` 对瞬时网络/超时错误具备 250ms/500ms 两次退避重试）；若开发机断网或崩溃，后台 reaper 每 `10s` 扫描过期会话并自动释放槽位、关闭孤立标签页并清理 `notified_blocks` 去重记录。
+* `handle_acquire_session` 使用 RAII `TabGuard` 托管新开标签页：即使客户端在 `setup_session_on_tab` 期间断连导致 Future 被 Axum 取消，也会在 `Drop` 时自动异步关闭孤立标签页（仅在成功入表或遇到 `ApprovalCard` 需人工审批时 disarm）。对于全新标签页（`continue_chat=false`），若发送前遭遇瞬时 `cdp_unavailable` / `dom_error` / `send_failed`，Broker 会自动关闭坏标签页并带随机抖动退避后换新标签页重试 1 次；选完 UI 模式与 Web 模型后亦会执行发送前 `probe_unblocked_page` 回读校验防止静默降级。
+* 每个会话携带 `ttl_sec`（默认 `600s`），开发机每次调用 `/probe` 会自动续期。开发机 `BrowserBackend` 与远端 `watchdog` 对瞬时网络错误、超时及 `cloudflared`/`Caddy` 常见网关抖动（HTTP `502/503/504/520..=524`）采用指数退避 + ±30% 随机抖动重试（单次 `probe` 最多 4 次重试，watchdog 主循环额外容忍连续 3 次瞬时探测失败）；同时支持首动超时（`GEMLATCH_FIRST_ACTIVITY_TIMEOUT_SEC`，默认 `45s`）、停滞超时（`GEMLATCH_STALL_TIMEOUT_SEC`，默认 `120s`）与 Gemini Web 可见错误横幅识别。若开发机彻底断网或崩溃，后台 reaper 每 `10s` 扫描过期会话并自动释放槽位、关闭孤立标签页并清理 `notified_blocks` 去重记录。
 
 ### 4.2 跨机 `--attach` 附件中转
 1. 开发机本地先用现有 `resolve_attachments` 按本地 `AttachmentPolicy` 和 `Redactor` 完成安全校验（防穿越、防敏感文件、单文件 ≤ `20 MiB`）。
