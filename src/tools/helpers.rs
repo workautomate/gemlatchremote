@@ -66,11 +66,11 @@ impl AgentTools {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
-                Err(super::problem("execution was cancelled before starting"))
+                Err(problem("execution was cancelled before starting"))
             }
             acquired = tokio::time::timeout(WRITE_GATE_WAIT, self.mutation.lock()) => {
                 acquired.map_err(|_| {
-                    super::problem(
+                    problem(
                         "[BUSY] another write/exec operation is in progress; retry shortly",
                     )
                 })
