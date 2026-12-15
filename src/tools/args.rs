@@ -66,11 +66,47 @@ pub struct PatchEdit {
     pub create: bool,
 }
 
+/// One or more allowlist verification presets to run after `safe_patch` (max 3).
+#[derive(Debug, Clone, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum VerifySpec {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl VerifySpec {
+    pub fn presets(&self) -> Vec<&str> {
+        match self {
+            Self::Single(name) => vec![name.as_str()],
+            Self::Multiple(names) => names.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+impl From<&str> for VerifySpec {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_owned())
+    }
+}
+
+impl From<String> for VerifySpec {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<Vec<String>> for VerifySpec {
+    fn from(values: Vec<String>) -> Self {
+        Self::Multiple(values)
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SafePatchArgs {
     pub edits: Vec<PatchEdit>,
-    pub verify: Option<String>,
+    /// Single preset name or array of up to 3 preset names to run sequentially.
+    pub verify: Option<VerifySpec>,
     /// When true and `verify` fails, automatically restore the pre-patch snapshot in the same call.
     #[serde(default)]
     pub rollback_on_fail: bool,

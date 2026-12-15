@@ -32,9 +32,22 @@ impl AgentTools {
         if cancel.is_cancelled() {
             return Err(problem("patch cancelled; no files changed"));
         }
-        if let Some(preset) = &args.verify {
-            self.executor.validate_verify(preset)?;
-        }
+        let verify_presets: Vec<&str> = match &args.verify {
+            Some(spec) => {
+                let list = spec.presets();
+                if list.is_empty() {
+                    return Err(problem("verify array must not be empty"));
+                }
+                if list.len() > 3 {
+                    return Err(problem("verify supports at most 3 presets per patch"));
+                }
+                for preset in &list {
+                    self.executor.validate_verify(preset)?;
+                }
+                list
+            }
+            None => Vec::new(),
+        };
         // No await inside preflight/commit: dropping a cancelled MCP future
         // cannot strand a partially applied batch between rename operations.
         let task_fence = self
@@ -49,8 +62,11 @@ impl AgentTools {
         let (snapshot_id, diff) = self.commit_patch(args.edits, &fences, &cancel)?;
         let (diff, mut redacted) = self.redactor.redact_diff(&diff);
         let mut suffix = String::new();
-        if let Some(preset) = &args.verify {
-            let result = self.executor.execute(preset, &[], None, cancel).await;
+        for preset in verify_presets {
+            let result = self
+                .executor
+                .execute(preset, &[], None, cancel.clone())
+                .await;
             suffix.push_str(&format!("\n[VERIFY RESULT] {preset}\n"));
             match result {
                 Ok(result) => {
@@ -74,6 +90,7 @@ impl AgentTools {
                                 "\n[files kept; use rollback_last to restore the snapshot]\n",
                             );
                         }
+                        break;
                     }
                 }
                 Err(error) => {
@@ -94,6 +111,7 @@ impl AgentTools {
                             "\n[files kept; use rollback_last to restore the snapshot]\n",
                         );
                     }
+                    break;
                 }
             }
         }
@@ -273,6 +291,21 @@ impl AgentTools {
         files.retain(|file| !file.existed || file.original != file.updated);
         if files.is_empty() {
             return Ok((None, String::new()));
+        }
+        // Virtual post-write check: reject combined multi-edit placeholder assembly or NULs.
+        for file in &files {
+            if file.updated.contains('\0') {
+                return Err(problem(format!(
+                    "{}: patched content contains NUL byte; no files changed",
+                    file.relative
+                )));
+            }
+            if introduces_placeholder(&file.original, &file.updated) {
+                return Err(problem(format!(
+                    "{}: combined edits introduce redaction placeholder; no files changed",
+                    file.relative
+                )));
+            }
         }
         ensure_unchanged(&self.sandbox, &files)?;
         if cancel.is_cancelled() {
