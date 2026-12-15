@@ -82,6 +82,11 @@ pub struct ScopedExecArgs {
     pub preset: String,
     pub args: Option<Vec<String>>,
     pub timeout_ms: Option<u64>,
+    /// Compact verbose test/build output post-redaction (cargo/pytest/go/tsc/npm/generic).
+    #[serde(default)]
+    pub compact: bool,
+    /// Maximum characters for compacted output (300..=16000, default 4000).
+    pub max_compact_chars: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,6 +101,11 @@ pub struct ShellExecArgs {
     pub shell: Option<Shell>,
     /// Default 60000; values above 300000 are capped; zero is rejected.
     pub timeout_ms: Option<u64>,
+    /// Compact verbose test/build output post-redaction (cargo/pytest/go/tsc/npm/generic).
+    #[serde(default)]
+    pub compact: bool,
+    /// Maximum characters for compacted output (300..=16000, default 4000).
+    pub max_compact_chars: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

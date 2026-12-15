@@ -113,6 +113,8 @@ mod mcp_tests {
                         preset: "cargo_check".into(),
                         args: None,
                         timeout_ms: None,
+                        compact: false,
+                        max_compact_chars: None,
                     },
                     cancel.clone(),
                 )
@@ -126,6 +128,8 @@ mod mcp_tests {
                         subpath: None,
                         shell: None,
                         timeout_ms: None,
+                        compact: false,
+                        max_compact_chars: None,
                     },
                     cancel.clone(),
                 )
