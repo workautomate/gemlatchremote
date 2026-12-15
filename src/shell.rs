@@ -170,8 +170,8 @@ pub fn clean_terminal_output(raw: &str) -> String {
         regex::Regex::new(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
             .expect("valid ansi regex")
     });
-    let xml_tag_re = XML_TAG_RE
-        .get_or_init(|| regex::Regex::new(r"<[^>]+>").expect("valid xml tag regex"));
+    let xml_tag_re =
+        XML_TAG_RE.get_or_init(|| regex::Regex::new(r"<[^>]+>").expect("valid xml tag regex"));
 
     let text = if raw.contains("#< CLIXML") && raw.contains("<Objs") {
         let without_hdr = raw.replace("#< CLIXML", "");
