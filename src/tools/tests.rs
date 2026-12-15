@@ -774,4 +774,16 @@ mod mcp_tests {
             serde_json::from_str("[\"cargo_check\", \"rust_version\"]").unwrap();
         assert_eq!(multi.presets(), vec!["cargo_check", "rust_version"]);
     }
+
+    #[test]
+    fn tool_definitions_strip_dollar_schema_and_stay_compact() {
+        let defs = tool_definitions(true);
+        let serialized = serde_json::to_string(&defs).unwrap();
+        assert!(!serialized.contains("\"$schema\""));
+        assert!(
+            serialized.len() < 16_000,
+            "slimmed tool manifest unexpectedly large: {} bytes",
+            serialized.len()
+        );
+    }
 }
