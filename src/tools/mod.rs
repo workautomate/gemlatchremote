@@ -62,21 +62,37 @@ pub fn tool_definitions(allow_shell_exec: bool) -> Vec<Tool> {
 }
 
 pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
+    fn slim_schema_value(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("$schema");
+                map.remove("title");
+                for child in map.values_mut() {
+                    slim_schema_value(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    slim_schema_value(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn slim_schema_object(mut value: serde_json::Value) -> JsonObject {
+        slim_schema_value(&mut value);
+        value
+            .as_object()
+            .expect("argument schema is an object")
+            .clone()
+    }
     fn definition<A: JsonSchema>(
         name: &'static str,
         description: &'static str,
         read_only: bool,
     ) -> Tool {
-        let schema = schemars::schema_for!(A).to_value();
-        Tool::new(
-            name,
-            description,
-            schema
-                .as_object()
-                .expect("argument schema is an object")
-                .clone(),
-        )
-        .with_annotations(
+        let schema = slim_schema_object(schemars::schema_for!(A).to_value());
+        Tool::new(name, description, schema).with_annotations(
             ToolAnnotations::new()
                 .read_only(read_only)
                 .destructive(!read_only),
@@ -101,36 +117,36 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             ),
             definition::<BatchReadArgs>(
                 "batch_read",
-                "Read up to 8 targeted file fragments with 1-based inclusive line ranges. Default 96 KiB (configurable); truncation preserves complete lines and ends with BATCH_READ_TRUNCATION JSON listing every unread path, last_output_line and remaining_start_line/remaining_end_line for exact continuation.",
+                "Read up to 8 file slices (1-based inclusive lines). Default 96 KiB cap; truncation preserves full lines and appends BATCH_READ_TRUNCATION JSON for continuation.",
                 true,
             ),
             definition::<GitDiffArgs>(
                 "git_diff",
-                "Read a unified Git diff filtered by literal workspace-relative paths. staged defaults false; optional base_ref commit, context_lines default 3, max_bytes defaults to configured 96 KiB. Includes truncation file/hunk location and an untracked-file notice; no external diff/textconv.",
+                "Read unified Git diff filtered by workspace-relative paths (optional staged, base_ref, context_lines, max_bytes).",
                 true,
             ),
             definition::<SafePatchArgs>(
                 "safe_patch",
-                "Apply exact-match edits to existing files or create new files with create=true (requires empty old_str, omitted expect, and non-existent target), with a recovery snapshot and unified diff; use verify='cargo_check' after Rust edits. Failed verification keeps edits unless rollback_on_fail=true.",
+                "Apply exact-match edits or create files (create=true, empty old_str) atomically with snapshot and diff; optional verify preset and rollback_on_fail.",
                 false,
             ),
             definition::<ScopedExecArgs>(
                 "scoped_exec",
-                "Run a configured allowlist preset without a shell; accepts only permitted arguments and bounded execution/output. Pass compact=true to distill verbose test/build logs post-redaction.",
+                "Run an allowlisted preset without a shell; pass compact=true to distill verbose build/test logs post-redaction.",
                 false,
             ),
             definition::<ShellExecArgs>(
                 "shell_exec",
                 if cfg!(windows) {
-                    "Execute an unrestricted shell command (NOT an OS sandbox, no rollback). command required; optional workspace-relative subpath; shell powershell (default), cmd, or sh; timeout_ms default 60000, maximum 300000. Windows UTF-8; entire process tree terminated on timeout/cancel. Returns JSON exit_code/stdout/stderr/duration_ms/timed_out/cancelled. Each stream keeps 8 KiB head + 56 KiB tail and marks omitted bytes; command/result recorded in workspace ledger."
+                    "Run unrestricted shell command (powershell default, cmd/sh optional; timeout_ms default 60000, max 300000). Returns JSON exit_code/stdout/stderr/duration_ms/timed_out/cancelled."
                 } else {
-                    "Execute an unrestricted shell command (NOT an OS sandbox, no rollback). command required; optional workspace-relative subpath; shell sh (default) or powershell (requires pwsh); timeout_ms default 60000, maximum 300000. Linux/Unix UTF-8; entire process group terminated on timeout/cancel. Returns JSON exit_code/stdout/stderr/duration_ms/timed_out/cancelled. Each stream keeps 8 KiB head + 56 KiB tail and marks omitted bytes; command/result recorded in workspace ledger."
+                    "Run unrestricted shell command (sh default, powershell optional; timeout_ms default 60000, max 300000). Returns JSON exit_code/stdout/stderr/duration_ms/timed_out/cancelled."
                 },
                 false,
             ),
             definition::<RollbackLastArgs>(
                 "rollback_last",
-                "Restore the most recent recovery snapshot or a specified snapshot_id, restoring modified files' contents and permissions and removing files created by that patch. The previous compiler check becomes stale.",
+                "Restore the latest or specified recovery snapshot (contents, permissions, and removing newly created files).",
                 false,
             ),
             definition::<JobSubmitArgs>(
@@ -162,35 +178,39 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
     }
     if options.enable_delegate {
         static DELEGATE_DEFINITIONS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
-            let get_schema = schemars::schema_for!(GetPendingTaskArgs).to_value();
+            let get_schema =
+                slim_schema_object(schemars::schema_for!(GetPendingTaskArgs).to_value());
             let get_tool = Tool::new(
                 "get_pending_task",
-                "Read the currently pending delegated task specification, constraints, acceptance criteria and context files. Pure read-only.",
-                get_schema.as_object().expect("argument schema is an object").clone(),
+                "Read the active delegated task spec, constraints, and context files (read-only).",
+                get_schema,
             )
             .with_annotations(ToolAnnotations::new().read_only(true).destructive(false));
 
-            let report_schema = schemars::schema_for!(ReportTaskDoneArgs).to_value();
+            let report_schema =
+                slim_schema_object(schemars::schema_for!(ReportTaskDoneArgs).to_value());
             let report_tool = Tool::new(
                 "report_task_done",
-                "Report completion, failure, or clarifying questions for build, test, or untemplated delegated tasks.",
-                report_schema.as_object().expect("argument schema is an object").clone(),
+                "Report completion, failure, or questions for a delegated task.",
+                report_schema,
             )
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true));
+            .with_annotations(
+                ToolAnnotations::new()
+                    .read_only(false)
+                    .destructive(false)
+                    .idempotent(true),
+            );
             vec![get_tool, report_tool]
         });
         tools.extend(DELEGATE_DEFINITIONS.iter().cloned());
     }
     if options.allow_read_image {
         static READ_IMAGE_DEFINITION: LazyLock<Tool> = LazyLock::new(|| {
-            let schema = schemars::schema_for!(ReadImageArgs).to_value();
+            let schema = slim_schema_object(schemars::schema_for!(ReadImageArgs).to_value());
             Tool::new(
                 "read_image",
-                "Read a local PNG, JPEG, WebP, or GIF image file (inside workspace root or configured @alias extra_read_roots) and return metadata plus image content. Bypasses max_response_bytes; capped by max_bytes (default 2 MiB, max 8 MiB).",
-                schema
-                    .as_object()
-                    .expect("argument schema is an object")
-                    .clone(),
+                "Read a local PNG, JPEG, WebP, or GIF image (default max_bytes 2 MiB, hard cap 8 MiB).",
+                schema,
             )
             .with_annotations(
                 ToolAnnotations::new()
