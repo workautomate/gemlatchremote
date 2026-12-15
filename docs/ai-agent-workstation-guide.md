@@ -312,6 +312,11 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 - **`gemlatch workspace get`** `--port 3006` / **`gemlatch workspace set <PATH>`** `--port 3006`：查询或热切换运行中网关的工作区根目录。
 - **`gemlatch install-rule`** `--agent <antigravity|claude|cursor> [--mention gemlatch] [--lang zh|en] [--scope global|project] [--project-dir <DIR>] [--dispatch-script <PATH>] [--ui-mode ...] [--web-model ...] [--broker-url ...] [--broker-token-file ...] [--output <PATH>] [--dry-run] [--force]`：自动生成并安装对应 AI IDE 的委派规则文件。
 
+### 5.8 `gemlatch setup`（可视化配置中心，Windows & Linux，Cloudflare 优先）
+
+仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），提供图形化网页表单以编辑本机 `config.toml`、实时检测 Chrome CDP 与远端 Broker 连通性，并一键生成 Windows/Linux 宿主机启动脚本与 Cloudflare Tunnel 配置。
+参数：`--port`（默认 `3008`）、`--no-open`（不自动打开浏览器）、`--output-dir <DIR>`（默认 `./gemlatch-setup-output`）。
+
 ---
 
 ## 6. 退出码表与 AI Agent 自动化决策策略

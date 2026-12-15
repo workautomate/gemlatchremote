@@ -54,6 +54,8 @@
 
 ## 3. `gemlatch broker` 完整 CLI 参考
 
+> **可视化配置中心（推荐人类操作）**：在 Windows 或 Linux 宿主机上可直接运行 `gemlatch setup`（仅监听 `127.0.0.1:3008`），在浏览器中一键检测本机 Chrome / `cloudflared`、自定义 CDP 端口、配置 Cloudflare Tunnel（Dashboard Token / Named Tunnel `config.yml` / Quick Tunnel）并导出 Windows PowerShell 脚本、Linux `systemd` 服务及配套开发机 `config.toml`。
+
 ### 3.1 命令原型
 
 ```bash

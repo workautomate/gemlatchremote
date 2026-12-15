@@ -702,8 +702,7 @@ async fn main() {
             }
         }
         Some(Commands::Setup(args)) => {
-            let res =
-                setup_ui::run_setup_ui(args.port, args.no_open, args.output_dir).await;
+            let res = setup_ui::run_setup_ui(args.port, args.no_open, args.output_dir).await;
             if let Err(error) = res {
                 eprintln!("gemlatch setup: {error}");
                 std::process::exit(1);
