@@ -131,12 +131,8 @@ impl AgentTools {
                                 Err(error) => format!("[git unavailable] {error}"),
                             }
                         } else {
-                            let mut cmd = tokio::process::Command::new("git");
-                            cmd.current_dir(crate::sandbox::strip_verbatim_prefix(git_target))
-                                .args(&args)
-                                .env("GIT_PAGER", "")
-                                .env("GIT_TERMINAL_PROMPT", "0")
-                                .env("GIT_OPTIONAL_LOCKS", "0");
+                            let mut cmd = crate::git_diff::git(git_target);
+                            cmd.args(&args).env("GIT_PAGER", "");
                             match crate::process::run_with_capture(
                                 cmd,
                                 2000,
