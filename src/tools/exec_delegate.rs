@@ -474,6 +474,15 @@ impl AgentTools {
         let (passed, text, redacted) = match result {
             Ok(mut result) => {
                 let passed = result.passed();
+                let failure_hint = if !passed {
+                    crate::compact::infer_exec_failure_hint(
+                        result.exit_code,
+                        &result.output,
+                        Some(&args.preset),
+                    )
+                } else {
+                    None
+                };
                 if args.compact {
                     let max_chars = args
                         .max_compact_chars
@@ -494,6 +503,12 @@ impl AgentTools {
                             comp.saved_pct
                         );
                     }
+                }
+                if let Some(hint) = failure_hint {
+                    if !result.output.is_empty() && !result.output.ends_with('\n') {
+                        result.output.push('\n');
+                    }
+                    result.output.push_str(&format!("[hint] {hint}"));
                 }
                 (passed, result.render(), result.redacted)
             }
@@ -576,13 +591,18 @@ impl AgentTools {
         let mut value = match result {
             Ok(result) => {
                 let mut val = serde_json::to_value(&result)?;
+                let combined = match (result.stdout.trim(), result.stderr.trim()) {
+                    ("", "") => String::new(),
+                    (out, "") => out.to_owned(),
+                    ("", err) => err.to_owned(),
+                    (out, err) => format!("{out}\n{err}"),
+                };
+                if let Some(hint) =
+                    crate::compact::infer_exec_failure_hint(result.exit_code, &combined, None)
+                {
+                    val["hint"] = serde_json::Value::String(hint.to_owned());
+                }
                 if args.compact {
-                    let combined = match (result.stdout.trim(), result.stderr.trim()) {
-                        ("", "") => String::new(),
-                        (out, "") => out.to_owned(),
-                        ("", err) => err.to_owned(),
-                        (out, err) => format!("{out}\n{err}"),
-                    };
                     let max_chars = args
                         .max_compact_chars
                         .unwrap_or(crate::compact::DEFAULT_COMPACT_CHARS);

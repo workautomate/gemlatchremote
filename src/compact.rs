@@ -764,6 +764,73 @@ pub fn compact_command_output(
     }
 }
 
+/// Infer a concise, actionable diagnostic hint when a command exits non-zero.
+pub fn infer_exec_failure_hint(
+    exit_code: Option<i32>,
+    combined_output: &str,
+    tool_hint: Option<&str>,
+) -> Option<&'static str> {
+    if exit_code == Some(0) {
+        return None;
+    }
+    let lower = combined_output.to_ascii_lowercase();
+    if exit_code == Some(127)
+        || lower.contains("command not found")
+        || lower.contains("not recognized as an internal or external command")
+        || lower.contains("is not recognized as the name of a cmdlet")
+    {
+        return Some(
+            "Binary/command not found on PATH; verify installation or use an explicit path.",
+        );
+    }
+    if exit_code == Some(126)
+        || lower.contains("permission denied")
+        || lower.contains("access is denied")
+        || lower.contains("eacces")
+    {
+        return Some("Permission denied; check file execute bits, ownership, or locked files.");
+    }
+    if lower.contains("modulenotfounderror") || lower.contains("no module named ") {
+        return Some(
+            "Missing Python module; verify the active virtualenv or install dependencies.",
+        );
+    }
+    if lower.contains("could not find `cargo.toml`") || lower.contains("could not find cargo.toml")
+    {
+        return Some(
+            "Cargo.toml not found in working directory; pass the crate subpath or switch workspace.",
+        );
+    }
+    if lower.contains("cannot find module") || lower.contains("err_module_not_found") {
+        return Some(
+            "Missing Node/JS module; check node_modules or run the package manager install.",
+        );
+    }
+    if lower.contains("address already in use") || lower.contains("eaddrinuse") {
+        return Some(
+            "Network port is already in use; stop the conflicting process or choose another port.",
+        );
+    }
+    if lower.contains("index.lock") || lower.contains(".git/") && lower.contains(".lock") {
+        return Some(
+            "Git lock file detected; another git process may be running or a stale .lock file remains.",
+        );
+    }
+    if exit_code == Some(137) || lower.contains("out of memory") {
+        return Some(
+            "Process was killed (exit 137 / OOM); reduce parallelism or memory footprint.",
+        );
+    }
+    if tool_hint.is_some_and(|t| t.contains("cargo"))
+        && lower.contains("blocking waiting for file lock")
+    {
+        return Some(
+            "Cargo is waiting on a target directory lock; wait for the other build to finish.",
+        );
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,5 +906,29 @@ mod tests {
         let res = compact_command_output(raw, None, true, 300);
         assert_eq!(res.framework, "generic");
         assert_eq!(res.summary, r#"{"items":[1,2,3],"status":"ok"}"#);
+    }
+
+    #[test]
+    fn infer_exec_failure_hint_detects_common_failure_modes() {
+        assert!(infer_exec_failure_hint(Some(0), "command not found", None).is_none());
+        assert!(
+            infer_exec_failure_hint(Some(127), "sh: foo: command not found", None)
+                .unwrap()
+                .contains("PATH")
+        );
+        assert!(
+            infer_exec_failure_hint(Some(1), "ModuleNotFoundError: No module named 'httpx'", None)
+                .unwrap()
+                .contains("Python")
+        );
+        assert!(
+            infer_exec_failure_hint(
+                Some(1),
+                "error: could not find `Cargo.toml`",
+                Some("cargo_check"),
+            )
+            .unwrap()
+            .contains("Cargo.toml")
+        );
     }
 }
