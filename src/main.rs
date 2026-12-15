@@ -23,6 +23,8 @@ mod cli;
 mod managed;
 #[path = "main/server.rs"]
 mod server;
+#[path = "main/setup_ui.rs"]
+mod setup_ui;
 #[cfg(test)]
 #[path = "main/tests.rs"]
 mod tests;
@@ -39,7 +41,7 @@ const MAX_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 /// Optional workstation defaults loaded from `~/.config/gemlatch/config.toml`
 /// (precedence: CLI flags > environment variables > config.toml).
-#[derive(Default, serde::Deserialize)]
+#[derive(Default, serde::Deserialize, serde::Serialize)]
 struct UserConfig {
     mention: Option<String>,
     ui_mode: Option<String>,
@@ -140,9 +142,10 @@ fn resolve_broker_token(
 
 fn init_logging(cli: &Cli, cfg: &UserConfig) {
     let default_level = match &cli.command {
-        None | Some(Commands::Broker(_)) | Some(Commands::DelegateWorker { .. }) => {
-            gemlatch::logging::LogLevel::Info
-        }
+        None
+        | Some(Commands::Broker(_))
+        | Some(Commands::Setup(_))
+        | Some(Commands::DelegateWorker { .. }) => gemlatch::logging::LogLevel::Info,
         Some(_) => gemlatch::logging::LogLevel::Warn,
     };
     let level = if let Some(cli_level) = cli.log_level {
@@ -695,6 +698,13 @@ async fn main() {
             };
             if let Err(error) = gemlatch::broker::run_broker_server(config).await {
                 eprintln!("gemlatch broker: {error}");
+                std::process::exit(1);
+            }
+        }
+        Some(Commands::Setup(args)) => {
+            let res = setup_ui::run_setup_ui(args.port, args.no_open, args.output_dir).await;
+            if let Err(error) = res {
+                eprintln!("gemlatch setup: {error}");
                 std::process::exit(1);
             }
         }

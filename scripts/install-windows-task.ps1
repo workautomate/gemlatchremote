@@ -17,7 +17,12 @@ param(
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
     [string]$GemlatchBin = '',
     [string]$NotifyWebhook = '',
+    [string]$NovncUrl = '',
     [string]$CloudflaredTunnelName = '',
+    [string]$CloudflaredTokenFile = '',
+    [int]$MaxConcurrency = 1,
+    [int]$DefaultTtlSec = 600,
+    [string]$LogDir = '',
     [string]$BrokerLogLevel = 'info',
     [switch]$Uninstall
 )
@@ -59,8 +64,23 @@ if (-not [string]::IsNullOrWhiteSpace($GemlatchBin)) {
 if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
     $psArgs += @('-NotifyWebhook', ('"{0}"' -f $NotifyWebhook))
 }
+if (-not [string]::IsNullOrWhiteSpace($NovncUrl)) {
+    $psArgs += @('-NovncUrl', ('"{0}"' -f $NovncUrl))
+}
 if (-not [string]::IsNullOrWhiteSpace($CloudflaredTunnelName)) {
     $psArgs += @('-CloudflaredTunnelName', ('"{0}"' -f $CloudflaredTunnelName))
+}
+if (-not [string]::IsNullOrWhiteSpace($CloudflaredTokenFile)) {
+    $psArgs += @('-CloudflaredTokenFile', ('"{0}"' -f $CloudflaredTokenFile))
+}
+if ($MaxConcurrency -gt 1) {
+    $psArgs += @('-MaxConcurrency', $MaxConcurrency.ToString())
+}
+if ($DefaultTtlSec -ne 600) {
+    $psArgs += @('-DefaultTtlSec', $DefaultTtlSec.ToString())
+}
+if (-not [string]::IsNullOrWhiteSpace($LogDir)) {
+    $psArgs += @('-LogDir', ('"{0}"' -f $LogDir))
 }
 if (-not [string]::IsNullOrWhiteSpace($BrokerLogLevel)) {
     $psArgs += @('-BrokerLogLevel', ('"{0}"' -f $BrokerLogLevel))

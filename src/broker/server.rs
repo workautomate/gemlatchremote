@@ -190,8 +190,9 @@ impl BrokerState {
         entry.failures = entry.failures.saturating_add(1);
         if entry.failures >= AUTH_FAIL_THRESHOLD {
             entry.banned_until_unix = now.saturating_add(AUTH_BAN_DURATION_SEC);
-            eprintln!(
-                "gemlatch broker WARNING: banning {ip} for {AUTH_BAN_DURATION_SEC}s after {} failed auth attempts",
+            crate::log_warn!(
+                target: "gemlatch::broker::auth",
+                "banning {ip} for {AUTH_BAN_DURATION_SEC}s after {} failed auth attempts",
                 entry.failures
             );
         }
@@ -277,7 +278,10 @@ impl BrokerState {
         .to_string();
         tokio::spawn(async move {
             if let Err(err) = post_http_webhook(&webhook_url, &payload).await {
-                eprintln!("gemlatch broker WARNING: notify_webhook failed: {err}");
+                crate::log_warn!(
+                    target: "gemlatch::broker::webhook",
+                    "notify_webhook failed: {err}"
+                );
             }
         });
     }
@@ -430,8 +434,9 @@ pub async fn run_broker_server(
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
         if config.allow_cidrs.is_empty() {
-            eprintln!(
-                "gemlatch broker WARNING: listening on non-loopback address {addr} without --allow-cidrs. Prefer --bind 127.0.0.1:3007 behind cloudflared/Caddy, or restrict direct LAN peers with --allow-cidrs (e.g. 192.168.0.0/16)."
+            crate::log_warn!(
+                target: "gemlatch::broker",
+                "listening on non-loopback address {addr} without --allow-cidrs; prefer --bind 127.0.0.1:3007 behind cloudflared, or restrict direct LAN peers with --allow-cidrs (e.g. 192.168.0.0/16)"
             );
         } else {
             let allowed = config
@@ -440,8 +445,9 @@ pub async fn run_broker_server(
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ");
-            eprintln!(
-                "gemlatch broker: listening on {addr} with LAN allowlist [loopback, {allowed}]"
+            crate::log_info!(
+                target: "gemlatch::broker",
+                "listening on {addr} with LAN allowlist [loopback, {allowed}]"
             );
         }
     }
@@ -450,8 +456,9 @@ pub async fn run_broker_server(
         if trimmed.contains(['\r', '\n', '\0'])
             || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
         {
-            eprintln!(
-                "gemlatch broker WARNING: --notify-webhook must be a valid http:// or https:// URL without control characters"
+            crate::log_warn!(
+                target: "gemlatch::broker",
+                "--notify-webhook must be a valid http:// or https:// URL without control characters"
             );
         }
     }

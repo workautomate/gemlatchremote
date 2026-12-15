@@ -1,0 +1,1136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>GemLatch 配置中心 / Setup Studio</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-2: #0b1220;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #2563eb;
+    --cf: #f97316;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --radius: 10px;
+    color-scheme: dark;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --accent-2: #1d4ed8;
+      --cf: #ea580c;
+      color-scheme: light;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; }
+  header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { margin: 0; font-size: 18px; font-weight: 700; }
+  .pill {
+    font-size: 12px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-weight: 600;
+    background: color-mix(in srgb, var(--cf) 18%, transparent);
+    color: var(--cf);
+    border: 1px solid color-mix(in srgb, var(--cf) 40%, transparent);
+  }
+  .pill.ok {
+    background: color-mix(in srgb, var(--ok) 15%, transparent);
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  }
+  .pill.warn {
+    background: color-mix(in srgb, var(--warn) 15%, transparent);
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  }
+  main { max-width: 1180px; margin: 20px auto 48px; padding: 0 20px; }
+  .detect-bar {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+    margin-bottom: 18px;
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+  }
+  .detect-items { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+  .tab {
+    padding: 10px 16px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .tab.active {
+    background: var(--accent-2);
+    border-color: var(--accent-2);
+    color: #fff;
+  }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card h3 { margin: 14px 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .field { margin-bottom: 11px; }
+  .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  input[type="text"], input[type="number"], input[type="password"], select, textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    font-size: 13px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1; min-width: 150px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .seg button {
+    border: 0;
+    border-radius: 0;
+    background: var(--surface-2);
+    color: var(--text);
+    padding: 7px 14px;
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .seg button.active { background: var(--accent-2); color: #fff; }
+  button {
+    padding: 8px 13px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent-2); border-color: var(--accent-2); color: #fff; }
+  button.cf { background: var(--cf); border-color: var(--cf); color: #fff; }
+  button.ok { background: var(--ok); border-color: var(--ok); color: #052e16; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; margin: 6px 0; }
+  .check input { width: auto; }
+  .out-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .out-tab { padding: 6px 11px; font-size: 12px; border-radius: 6px; }
+  .out-tab.active { background: var(--accent); border-color: var(--accent); color: #082f49; }
+  pre.code {
+    margin: 0;
+    padding: 14px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    overflow-x: auto;
+    font-size: 12px;
+    line-height: 1.5;
+    max-height: 420px;
+    white-space: pre;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    padding: 10px 16px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 10px 25px #0006;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease;
+    z-index: 100;
+  }
+  .toast.show { opacity: 1; }
+  .status-box {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>GemLatch 配置中心</h1>
+    <span class="pill">Cloudflare-First</span>
+    <span id="modeBadge" class="pill ok">Loopback Local API</span>
+  </div>
+  <div class="row">
+    <button id="langBtn" onclick="toggleLang()">English</button>
+  </div>
+</header>
+
+<main>
+  <div class="detect-bar">
+    <div class="detect-items" id="detectSummary">正在检测本机环境...</div>
+    <div class="row">
+      <button onclick="testCdp()" data-i18n="btn_test_cdp">检测 Chrome CDP</button>
+      <button onclick="detectEnv()" data-i18n="btn_redetect">重新检测</button>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="server" onclick="switchTab('server')" data-i18n="tab_server">1. 服务端 / Chrome 宿主机（含 Cloudflare）</button>
+    <button class="tab" data-tab="workstation" onclick="switchTab('workstation')" data-i18n="tab_workstation">2. 开发机配置（config.toml）</button>
+    <button class="tab" data-tab="gateway" onclick="switchTab('gateway')" data-i18n="tab_gateway">3. MCP 网关（Gemini Web 直连）</button>
+  </div>
+
+  <!-- TAB 1: SERVER / CHROME HOST -->
+  <section id="panel-server" class="panel active">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <strong data-i18n="target_platform">目标服务端操作系统</strong>
+          <div class="hint" data-i18n="target_platform_hint">切换 Windows (PowerShell + 计划任务) 或 Linux (Bash + systemd)，所有脚本、路径与 Cloudflare 配置将实时更新。</div>
+        </div>
+        <div class="seg">
+          <button id="osWinBtn" class="active" onclick="setHostOs('windows')">Windows 宿主机</button>
+          <button id="osLinuxBtn" onclick="setHostOs('linux')">Linux 宿主机</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 data-i18n="sec_chrome_broker">Chrome CDP &amp; Broker 核心配置</h2>
+        <div class="row">
+          <div class="field grow">
+            <label for="h_cdp_port" data-i18n="lbl_cdp_port">Chrome CDP 端口（仅本机 127.0.0.1）</label>
+            <input id="h_cdp_port" type="number" value="9222" min="1024" max="65535" oninput="renderAll()" />
+            <div class="hint" data-i18n="hint_cdp_port">可自由修改（如 9333），避免与现有调试端口冲突。</div>
+          </div>
+          <div class="field grow">
+            <label for="h_broker_port" data-i18n="lbl_broker_port">Broker 监听端口</label>
+            <input id="h_broker_port" type="number" value="3007" min="1024" max="65535" oninput="renderAll()" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="h_bind_mode" data-i18n="lbl_bind_mode">网络监听模式</label>
+          <select id="h_bind_mode" onchange="onBindModeChange()">
+            <option value="loopback" data-i18n="opt_loopback">127.0.0.1（推荐：纯 Cloudflare Tunnel 接入，零局域网暴露）</option>
+            <option value="dual" data-i18n="opt_dual">0.0.0.0 + 局域网 CIDR 白名单（Cloudflare 公网 + 局域网直连双模）</option>
+          </select>
+        </div>
+
+        <div class="field hidden" id="lanCidrRow">
+          <label for="h_allow_cidrs" data-i18n="lbl_allow_cidrs">允许直连的局域网 CIDR（逗号分隔）</label>
+          <input id="h_allow_cidrs" type="text" value="192.168.0.0/16,10.0.0.0/8,172.16.0.0/12" oninput="renderAll()" />
+          <div class="hint" data-i18n="hint_allow_cidrs">填写开发机所在局域网段，并可在下方填入宿主机局域网 IP 以便自动生成备用地址。</div>
+        </div>
+
+        <div class="field hidden" id="lanIpRow">
+          <label for="h_lan_ip" data-i18n="lbl_lan_ip">宿主机局域网 IP（用于生成开发机主/备地址）</label>
+          <input id="h_lan_ip" type="text" placeholder="192.168.1.50" oninput="renderAll()" />
+        </div>
+
+        <div class="row">
+          <div class="field grow">
+            <label for="h_max_conc" data-i18n="lbl_max_conc">最大并发会话数</label>
+            <input id="h_max_conc" type="number" value="1" min="1" max="8" oninput="renderAll()" />
+          </div>
+          <div class="field grow">
+            <label for="h_ttl" data-i18n="lbl_ttl">会话孤儿回收 TTL（秒）</label>
+            <input id="h_ttl" type="number" value="600" min="60" max="86400" oninput="renderAll()" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="h_token" data-i18n="lbl_broker_token">Broker 256-bit Bearer Token（43 字符）</label>
+          <div class="row">
+            <input id="h_token" class="grow" type="text" placeholder="留空将由 gemlatch broker 首次启动自动生成" oninput="renderAll()" />
+            <button type="button" onclick="generateBrokerToken()" data-i18n="btn_gen_token">一键生成密钥</button>
+          </div>
+          <div class="hint" data-i18n="hint_broker_token">此密钥会同步填入配套的开发机 config.toml 中，避免手工复制出错。</div>
+        </div>
+
+        <div class="field">
+          <label for="h_gemlatch_bin" data-i18n="lbl_gemlatch_bin">gemlatch 可执行文件路径</label>
+          <input id="h_gemlatch_bin" type="text" oninput="renderAll()" />
+        </div>
+
+        <div class="field">
+          <label for="h_profile_dir" data-i18n="lbl_profile_dir">专用 Chrome Profile 目录</label>
+          <input id="h_profile_dir" type="text" oninput="renderAll()" />
+        </div>
+
+        <div class="row">
+          <div class="field grow">
+            <label for="h_token_file" data-i18n="lbl_token_file">Token 文件路径</label>
+            <input id="h_token_file" type="text" oninput="renderAll()" />
+          </div>
+          <div class="field grow">
+            <label for="h_state_dir" data-i18n="lbl_state_dir">状态目录 (state_dir)</label>
+            <input id="h_state_dir" type="text" oninput="renderAll()" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span data-i18n="sec_cloudflare">Cloudflare Tunnel 标准化集成</span>
+          <span class="pill">Default</span>
+        </h2>
+
+        <div class="field">
+          <label for="cf_mode" data-i18n="lbl_cf_mode">Cloudflare 接入模式</label>
+          <select id="cf_mode" onchange="onCfModeChange()">
+            <option value="token" data-i18n="opt_cf_token">Dashboard Token 模式（推荐：零 config.yml，Zero Trust 面板托管路由）</option>
+            <option value="named" data-i18n="opt_cf_named">Named Tunnel 模式（本地生成完整 cloudflared config.yml）</option>
+            <option value="quick" data-i18n="opt_cf_quick">Quick Tunnel 临时测试（随机 trycloudflare.com 域名）</option>
+            <option value="none" data-i18n="opt_cf_none">不启用 Cloudflare（仅局域网直连）</option>
+          </select>
+        </div>
+
+        <div id="cfHostnameRow" class="field">
+          <label for="cf_hostname" data-i18n="lbl_cf_hostname">Cloudflare 公网域名 (Public Hostname)</label>
+          <input id="cf_hostname" type="text" value="broker.example.com" placeholder="broker.yourdomain.com" oninput="renderAll()" />
+          <div class="hint" data-i18n="hint_cf_hostname">在 Cloudflare Zero Trust 中映射到 <code>http://127.0.0.1:&lt;Broker端口&gt;</code>，无需配置 Caddy 或开放路由器端口。</div>
+        </div>
+
+        <div id="cfTokenBlock">
+          <div class="field">
+            <label for="cf_token" data-i18n="lbl_cf_token">Cloudflare Tunnel Token（可选，保存为受保护文件）</label>
+            <input id="cf_token" type="password" placeholder="eyJhIjoi..." oninput="renderAll()" />
+            <div class="hint" data-i18n="hint_cf_token">在 Cloudflare Zero Trust &rarr; Networks &rarr; Tunnels 创建隧道后复制。留空则脚本中保留占位提示。</div>
+          </div>
+          <div class="field">
+            <label for="cf_token_file" data-i18n="lbl_cf_token_file">本地 Token 文件路径（避免明文出现在进程参数/计划任务中）</label>
+            <input id="cf_token_file" type="text" oninput="renderAll()" />
+          </div>
+        </div>
+
+        <div id="cfNamedBlock" class="hidden">
+          <div class="row">
+            <div class="field grow">
+              <label for="cf_tunnel_name" data-i18n="lbl_cf_name">Tunnel 名称</label>
+              <input id="cf_tunnel_name" type="text" value="gemlatch-broker" oninput="renderAll()" />
+            </div>
+            <div class="field grow">
+              <label for="cf_tunnel_id" data-i18n="lbl_cf_id">Tunnel UUID</label>
+              <input id="cf_tunnel_id" type="text" value="00000000-0000-0000-0000-000000000000" oninput="renderAll()" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="cf_creds_file" data-i18n="lbl_cf_creds">Credentials JSON 路径</label>
+            <input id="cf_creds_file" type="text" oninput="renderAll()" />
+          </div>
+        </div>
+
+        <h3 data-i18n="sec_logging_alerts">结构化 Debug 日志与告警</h3>
+        <div class="row">
+          <div class="field grow">
+            <label for="h_log_level" data-i18n="lbl_log_level">日志级别</label>
+            <select id="h_log_level" onchange="renderAll()">
+              <option value="info">info（日常推荐）</option>
+              <option value="debug" selected>debug（排障推荐：HTTP/Broker/CDP 耗时）</option>
+              <option value="trace">trace（最详尽：每次 CDP RPC）</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+              <option value="off">off</option>
+            </select>
+          </div>
+          <div class="field grow">
+            <label for="h_log_max_mb" data-i18n="lbl_log_max_mb">单文件轮转上限 (MB)</label>
+            <input id="h_log_max_mb" type="number" value="10" min="0" max="500" oninput="renderAll()" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="h_log_dir" data-i18n="lbl_log_dir">日志目录</label>
+          <input id="h_log_dir" type="text" oninput="renderAll()" />
+        </div>
+
+        <div class="row">
+          <div class="field grow">
+            <label for="h_webhook" data-i18n="lbl_webhook">人工介入 Webhook（可选）</label>
+            <input id="h_webhook" type="text" placeholder="https://hooks.example.com/..." oninput="renderAll()" />
+          </div>
+          <div class="field grow">
+            <label for="h_novnc" data-i18n="lbl_novnc">noVNC / RDP 远程地址（可选）</label>
+            <input id="h_novnc" type="text" placeholder="https://novnc.example.com" oninput="renderAll()" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span data-i18n="sec_generated">实时生成的服务端部署配置 &amp; 配套开发机 config.toml</span>
+        <div class="row">
+          <button onclick="copyActiveArtifact()" data-i18n="btn_copy">复制当前内容</button>
+          <button onclick="downloadActiveArtifact()" data-i18n="btn_download">下载当前文件</button>
+          <button class="cf" onclick="saveHostBundle()" data-i18n="btn_save_bundle">一键保存全套配置到本地</button>
+        </div>
+      </h2>
+      <div class="field">
+        <label for="h_out_dir" data-i18n="lbl_out_dir">本地保存目录（点击“一键保存全套配置到本地”时写入此目录）</label>
+        <input id="h_out_dir" type="text" />
+      </div>
+      <div class="out-tabs" id="artifactTabs"></div>
+      <pre class="code" id="artifactCode"></pre>
+      <div id="hostSaveResult" class="status-box hidden"></div>
+    </div>
+  </section>
+
+  <!-- TAB 2: WORKSTATION CONFIG.TOML -->
+  <section id="panel-workstation" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h2 data-i18n="sec_ws_broker">开发机 Broker 连接配置</h2>
+        <div class="field">
+          <label for="w_broker_url">broker_url（主地址，推荐 Cloudflare HTTPS）</label>
+          <input id="w_broker_url" type="text" placeholder="https://broker.example.com" oninput="renderWorkstation()" />
+        </div>
+        <div class="field">
+          <label for="w_broker_fallback_url">broker_fallback_url（备用地址，可选）</label>
+          <input id="w_broker_fallback_url" type="text" placeholder="http://192.168.1.50:3007" oninput="renderWorkstation()" />
+        </div>
+        <div class="field">
+          <label for="w_broker_token">broker_token（与 broker_token_file 二选一）</label>
+          <input id="w_broker_token" type="password" placeholder="43 字符 Broker Token" oninput="renderWorkstation()" />
+        </div>
+        <div class="field">
+          <label for="w_broker_token_file">broker_token_file（推荐：从受保护文件读取）</label>
+          <input id="w_broker_token_file" type="text" placeholder="~/.config/gemlatch/broker.token" oninput="renderWorkstation()" />
+        </div>
+        <div class="row">
+          <div class="field grow">
+            <label for="w_client_id">client_id（本开发机标识）</label>
+            <input id="w_client_id" type="text" placeholder="dev-win-01" oninput="renderWorkstation()" />
+          </div>
+          <div class="field grow">
+            <label for="w_mention">mention（默认 @mention）</label>
+            <input id="w_mention" type="text" placeholder="@Gembridge" oninput="renderWorkstation()" />
+          </div>
+        </div>
+        <div class="row">
+          <button class="primary" onclick="testBrokerConn()" data-i18n="btn_test_broker">测试 Broker 连通性</button>
+          <button onclick="syncFromHostToWorkstation()" data-i18n="btn_sync_host">从「服务端配置」同步过来</button>
+        </div>
+        <div id="brokerTestResult" class="status-box hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="sec_ws_model_log">模型默认项 &amp; 开发机 Debug 日志</h2>
+        <div class="row">
+          <div class="field grow">
+            <label for="w_ui_mode">ui_mode</label>
+            <select id="w_ui_mode" onchange="renderWorkstation()">
+              <option value="">（默认不指定）</option>
+              <option value="chat">chat</option>
+              <option value="task">task</option>
+            </select>
+          </div>
+          <div class="field grow">
+            <label for="w_web_model">web_model（可选）</label>
+            <input id="w_web_model" type="text" placeholder="如 Pro / Thinking / Neon" oninput="renderWorkstation()" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field grow">
+            <label for="w_log_level">log_level</label>
+            <select id="w_log_level" onchange="renderWorkstation()">
+              <option value="">（默认：服务 info / CLI warn）</option>
+              <option value="debug">debug</option>
+              <option value="trace">trace</option>
+              <option value="info">info</option>
+              <option value="warn">warn</option>
+              <option value="error">error</option>
+              <option value="off">off</option>
+            </select>
+          </div>
+          <div class="field grow">
+            <label for="w_log_max_mb">log_max_mb</label>
+            <input id="w_log_max_mb" type="number" placeholder="10" min="0" max="500" oninput="renderWorkstation()" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="w_log_file">log_file（开发机日志轮转路径）</label>
+          <input id="w_log_file" type="text" placeholder="~/.local/share/gemlatch/logs/client.log" oninput="renderWorkstation()" />
+        </div>
+
+        <h3 data-i18n="sec_ws_preview">生成的 config.toml 预览</h3>
+        <pre class="code" id="wsTomlPreview"></pre>
+        <div class="row" style="margin-top:12px">
+          <button class="ok" onclick="saveWorkstationConfig()" data-i18n="btn_save_ws">一键写入本机 config.toml</button>
+          <button onclick="copyText(document.getElementById('wsTomlPreview').textContent)" data-i18n="btn_copy_toml">复制 TOML</button>
+        </div>
+        <div id="wsSaveResult" class="status-box hidden"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: MCP GATEWAY -->
+  <section id="panel-gateway" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h2 data-i18n="sec_gw_opts">本地 MCP 网关参数（端口 3006）</h2>
+        <div class="field">
+          <label for="g_root">工作区目录 (--root)</label>
+          <input id="g_root" type="text" oninput="renderGateway()" />
+        </div>
+        <div class="row">
+          <div class="field grow">
+            <label for="g_port">本地监听端口 (--port)</label>
+            <input id="g_port" type="number" value="3006" min="1024" max="65535" oninput="renderGateway()" />
+          </div>
+          <div class="field grow">
+            <label for="g_log_level">日志级别 (--log-level)</label>
+            <select id="g_log_level" onchange="renderGateway()">
+              <option value="info">info</option>
+              <option value="debug" selected>debug</option>
+              <option value="trace">trace</option>
+              <option value="warn">warn</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="g_cf_host">Cloudflare 公网域名（用于 Gemini Web MCP Connector）</label>
+          <input id="g_cf_host" type="text" value="mcp.example.com" oninput="renderGateway()" />
+        </div>
+        <label class="check"><input id="g_shell" type="checkbox" onchange="renderGateway()" /> 启用 <code>--enable-shell-exec</code>（允许执行任意 Shell 命令）</label>
+        <label class="check"><input id="g_delegate" type="checkbox" checked onchange="renderGateway()" /> 启用 <code>--enable-delegate</code>（任务总线与委托闭环）</label>
+        <label class="check"><input id="g_image" type="checkbox" onchange="renderGateway()" /> 启用 <code>--enable-read-image</code>（允许读取工作区图片）</label>
+        <label class="check"><input id="g_unrestricted" type="checkbox" onchange="renderGateway()" /> 启用 <code>--unrestricted-fs</code>（跨目录文件系统访问，谨慎开启）</label>
+      </div>
+      <div class="card">
+        <h2 data-i18n="sec_gw_out">MCP 网关启动与 Cloudflare 暴露命令</h2>
+        <pre class="code" id="gwPreview"></pre>
+        <div class="row" style="margin-top:12px">
+          <button onclick="copyText(document.getElementById('gwPreview').textContent)" data-i18n="btn_copy">复制命令</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const CSRF_TOKEN = "__GEMLATCH_CSRF__";
+let currentLang = "zh";
+let hostOs = "windows";
+let detected = null;
+let artifacts = [];
+let activeArtifactIdx = 0;
+
+const I18N = {
+  zh: {
+    btn_test_cdp: "检测 Chrome CDP",
+    btn_redetect: "重新检测",
+    tab_server: "1. 服务端 / Chrome 宿主机（含 Cloudflare）",
+    tab_workstation: "2. 开发机配置（config.toml）",
+    tab_gateway: "3. MCP 网关（Gemini Web 直连）",
+    target_platform: "目标服务端操作系统",
+    target_platform_hint: "切换 Windows (PowerShell + 计划任务) 或 Linux (Bash + systemd)，所有脚本、路径与 Cloudflare 配置将实时更新。",
+    sec_chrome_broker: "Chrome CDP & Broker 核心配置",
+    sec_cloudflare: "Cloudflare Tunnel 标准化集成",
+    sec_logging_alerts: "结构化 Debug 日志与告警",
+    sec_generated: "实时生成的服务端部署配置 & 配套开发机 config.toml",
+    btn_copy: "复制当前内容",
+    btn_download: "下载当前文件",
+    btn_save_bundle: "一键保存全套配置到本地",
+    btn_gen_token: "一键生成密钥",
+    btn_test_broker: "测试 Broker 连通性",
+    btn_sync_host: "从「服务端配置」同步过来",
+    btn_save_ws: "一键写入本机 config.toml",
+    btn_copy_toml: "复制 TOML",
+  },
+  en: {
+    btn_test_cdp: "Test Chrome CDP",
+    btn_redetect: "Re-detect",
+    tab_server: "1. Server / Chrome Host (Cloudflare)",
+    tab_workstation: "2. Workstation (config.toml)",
+    tab_gateway: "3. MCP Gateway (Gemini Web)",
+    target_platform: "Target Server OS",
+    target_platform_hint: "Switch between Windows (PowerShell + Task Scheduler) and Linux (Bash + systemd); all scripts, paths, and Cloudflare configs update live.",
+    sec_chrome_broker: "Chrome CDP & Broker Settings",
+    sec_cloudflare: "Standardized Cloudflare Tunnel Integration",
+    sec_logging_alerts: "Structured Debug Logging & Alerts",
+    sec_generated: "Live Generated Server Artifacts & Matching Workstation config.toml",
+    btn_copy: "Copy Active",
+    btn_download: "Download File",
+    btn_save_bundle: "Save All Files Locally",
+    btn_gen_token: "Generate 256-bit Token",
+    btn_test_broker: "Test Broker Connection",
+    btn_sync_host: "Sync from Server Tab",
+    btn_save_ws: "Save to Local config.toml",
+    btn_copy_toml: "Copy TOML",
+  }
+};
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function toggleLang() {
+  currentLang = currentLang === "zh" ? "en" : "zh";
+  document.getElementById("langBtn").textContent = currentLang === "zh" ? "English" : "中文";
+  const dict = I18N[currentLang];
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const k = el.getAttribute("data-i18n");
+    if (dict[k]) el.textContent = dict[k];
+  });
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === "panel-" + name));
+}
+
+function applyOsDefaults(os) {
+  if (os === "windows") {
+    document.getElementById("h_gemlatch_bin").value = (detected && detected.os === "windows" && detected.exe_path) || "C:\\gemlatch\\gemlatch.exe";
+    document.getElementById("h_profile_dir").value = (detected && detected.os === "windows" && detected.default_profile_dir) || "%LOCALAPPDATA%\\gemlatch-chrome-profile";
+    document.getElementById("h_token_file").value = ".runtime\\broker.token";
+    document.getElementById("h_state_dir").value = ".runtime\\broker";
+    document.getElementById("h_log_dir").value = (detected && detected.os === "windows" && detected.default_log_dir) || "%LOCALAPPDATA%\\gemlatch\\logs";
+    document.getElementById("cf_token_file").value = ".runtime\\cloudflared.token";
+    document.getElementById("cf_creds_file").value = "%USERPROFILE%\\.cloudflared\\00000000-0000-0000-0000-000000000000.json";
+  } else {
+    document.getElementById("h_gemlatch_bin").value = (detected && detected.os !== "windows" && detected.exe_path) || "/usr/local/bin/gemlatch";
+    document.getElementById("h_profile_dir").value = (detected && detected.os !== "windows" && detected.default_profile_dir) || "$HOME/.gemlatch-chrome-profile";
+    document.getElementById("h_token_file").value = "$HOME/.local/share/gemlatch/broker.token";
+    document.getElementById("h_state_dir").value = "$HOME/.local/share/gemlatch/broker";
+    document.getElementById("h_log_dir").value = (detected && detected.os !== "windows" && detected.default_log_dir) || "$HOME/.local/share/gemlatch/logs";
+    document.getElementById("cf_token_file").value = "$HOME/.config/gemlatch/cloudflared.token";
+    document.getElementById("cf_creds_file").value = "/etc/cloudflared/00000000-0000-0000-0000-000000000000.json";
+  }
+}
+
+function setHostOs(os) {
+  hostOs = os;
+  document.getElementById("osWinBtn").classList.toggle("active", os === "windows");
+  document.getElementById("osLinuxBtn").classList.toggle("active", os === "linux");
+  applyOsDefaults(os);
+  renderAll();
+}
+
+function onBindModeChange() {
+  const dual = document.getElementById("h_bind_mode").value === "dual";
+  document.getElementById("lanCidrRow").classList.toggle("hidden", !dual);
+  document.getElementById("lanIpRow").classList.toggle("hidden", !dual);
+  renderAll();
+}
+
+function onCfModeChange() {
+  const mode = document.getElementById("cf_mode").value;
+  document.getElementById("cfHostnameRow").classList.toggle("hidden", mode === "none" || mode === "quick");
+  document.getElementById("cfTokenBlock").classList.toggle("hidden", mode !== "token");
+  document.getElementById("cfNamedBlock").classList.toggle("hidden", mode !== "named");
+  if (mode === "none") {
+    document.getElementById("h_bind_mode").value = "dual";
+    onBindModeChange();
+  }
+  renderAll();
+}
+
+function val(id) { return (document.getElementById(id).value || "").trim(); }
+
+function buildHostArtifacts() {
+  const cdpPort = parseInt(val("h_cdp_port") || "9222", 10);
+  const brokerPort = parseInt(val("h_broker_port") || "3007", 10);
+  const bindMode = val("h_bind_mode");
+  const bindAddr = bindMode === "dual" ? `0.0.0.0:${brokerPort}` : `127.0.0.1:${brokerPort}`;
+  const allowCidrs = bindMode === "dual" ? val("h_allow_cidrs") : "";
+  const lanIp = val("h_lan_ip") || "192.168.1.50";
+  const maxConc = parseInt(val("h_max_conc") || "1", 10);
+  const ttl = parseInt(val("h_ttl") || "600", 10);
+  const brokerToken = val("h_token");
+  const binPath = val("h_gemlatch_bin") || (hostOs === "windows" ? "gemlatch.exe" : "gemlatch");
+  const profileDir = val("h_profile_dir");
+  const tokenFile = val("h_token_file");
+  const stateDir = val("h_state_dir");
+  const logLevel = val("h_log_level") || "debug";
+  const logMaxMb = parseInt(val("h_log_max_mb") || "10", 10);
+  const logDir = val("h_log_dir");
+  const webhook = val("h_webhook");
+  const novnc = val("h_novnc");
+
+  const cfMode = val("cf_mode");
+  const cfHost = val("cf_hostname") || "broker.example.com";
+  const cfToken = val("cf_token");
+  const cfTokenFile = val("cf_token_file");
+  const cfTunnelName = val("cf_tunnel_name") || "gemlatch-broker";
+  const cfTunnelId = val("cf_tunnel_id") || "00000000-0000-0000-0000-000000000000";
+  const cfCredsFile = val("cf_creds_file");
+
+  const list = [];
+
+  if (hostOs === "windows") {
+    const watchArgs = [
+      `  -BindAddr '${bindAddr}'`,
+      `  -CdpPort ${cdpPort}`,
+      `  -ProfileDir '${profileDir}'`,
+      `  -TokenFile '${tokenFile}'`,
+      `  -StateDir '${stateDir}'`,
+      `  -MaxConcurrency ${maxConc}`,
+      `  -DefaultTtlSec ${ttl}`,
+      `  -LogDir '${logDir}'`,
+      `  -MaxLogMB ${logMaxMb}`,
+      `  -BrokerLogLevel '${logLevel}'`
+    ];
+    if (allowCidrs) watchArgs.push(`  -AllowCidrs '${allowCidrs}'`);
+    if (binPath) watchArgs.push(`  -GemlatchBin '${binPath}'`);
+    if (webhook) watchArgs.push(`  -NotifyWebhook '${webhook}'`);
+    if (novnc) watchArgs.push(`  -NovncUrl '${novnc}'`);
+    if (cfMode === "token") {
+      watchArgs.push(`  -CloudflaredTokenFile '${cfTokenFile}'`);
+    } else if (cfMode === "named") {
+      watchArgs.push(`  -CloudflaredTunnelName '${cfTunnelName}'`);
+    } else if (cfMode === "quick") {
+      watchArgs.push(`  -CloudflaredArgs @('tunnel', '--url', 'http://127.0.0.1:${brokerPort}')`);
+    }
+
+    const psStart = [
+      "#requires -Version 5.1",
+      "# Generated by GemLatch Setup Studio (Windows Chrome Host + Cloudflare)",
+      "$ErrorActionPreference = 'Stop'",
+      "",
+      ".\\scripts\\watch-gemlatch.ps1 `",
+      watchArgs.join(" `\n")
+    ].join("\n");
+    list.push({ name: "run-broker-host.ps1", label: "Windows 启动脚本 (.ps1)", content: psStart, secret: false, executable: false });
+
+    const taskArgs = [
+      `  -BindAddr '${bindAddr}'`,
+      `  -CdpPort ${cdpPort}`,
+      `  -ProfileDir '${profileDir}'`,
+      `  -MaxConcurrency ${maxConc}`,
+      `  -DefaultTtlSec ${ttl}`,
+      `  -LogDir '${logDir}'`,
+      `  -BrokerLogLevel '${logLevel}'`
+    ];
+    if (allowCidrs) taskArgs.push(`  -AllowCidrs '${allowCidrs}'`);
+    if (binPath) taskArgs.push(`  -GemlatchBin '${binPath}'`);
+    if (webhook) taskArgs.push(`  -NotifyWebhook '${webhook}'`);
+    if (novnc) taskArgs.push(`  -NovncUrl '${novnc}'`);
+    if (cfMode === "token") taskArgs.push(`  -CloudflaredTokenFile '${cfTokenFile}'`);
+    if (cfMode === "named") taskArgs.push(`  -CloudflaredTunnelName '${cfTunnelName}'`);
+
+    const psTask = [
+      "#requires -Version 5.1",
+      "# Register Windows Task Scheduler auto-start at logon (no 3-day kill limit)",
+      ".\\scripts\\install-windows-task.ps1 `",
+      taskArgs.join(" `\n"),
+      "",
+      "# Start immediately after registration:",
+      "Start-ScheduledTask -TaskName 'GemLatchBrokerWatchdog'"
+    ].join("\n");
+    list.push({ name: "install-broker-autostart.ps1", label: "Windows 开机自启注册 (.ps1)", content: psTask, secret: false, executable: false });
+  } else {
+    const brokerCmd = [
+      `${binPath} broker`,
+      `  --bind ${bindAddr}`,
+      `  --cdp-port ${cdpPort}`,
+      `  --token-file "${tokenFile}"`,
+      `  --state-dir "${stateDir}"`,
+      `  --max-concurrency ${maxConc}`,
+      `  --default-ttl-sec ${ttl}`,
+      `  --log-level ${logLevel}`,
+      `  --log-file "${logDir}/broker.log"`,
+      `  --log-max-mb ${logMaxMb}`
+    ];
+    if (allowCidrs) brokerCmd.push(`  --allow-cidrs "${allowCidrs}"`);
+    if (webhook) brokerCmd.push(`  --notify-webhook "${webhook}"`);
+    if (novnc) brokerCmd.push(`  --novnc-url "${novnc}"`);
+
+    const systemdUnit = [
+      "[Unit]",
+      "Description=GemLatch Remote Chrome CDP Broker",
+      "After=network-online.target",
+      "Wants=network-online.target",
+      "",
+      "[Service]",
+      "Type=simple",
+      `ExecStart=${brokerCmd.map(s => s.trim()).join(" ")}`,
+      "Restart=always",
+      "RestartSec=5",
+      "NoNewPrivileges=true",
+      "",
+      "[Install]",
+      "WantedBy=default.target"
+    ].join("\n");
+    list.push({ name: "gemlatch-broker.service", label: "Linux systemd 服务", content: systemdUnit, secret: false, executable: false });
+
+    const deploySh = [
+      "#!/usr/bin/env bash",
+      "# Generated by GemLatch Setup Studio (Linux Chrome Host + Cloudflare)",
+      "set -euo pipefail",
+      "",
+      `mkdir -p "${logDir}" "${stateDir}" "$HOME/.config/systemd/user"`,
+      "cp ./gemlatch-broker.service \"$HOME/.config/systemd/user/gemlatch-broker.service\"",
+      "systemctl --user daemon-reload",
+      "systemctl --user enable --now gemlatch-broker.service",
+      "",
+      "# Start dedicated Chrome CDP (127.0.0.1 only):",
+      `CDP_PORT=${cdpPort} PROFILE_DIR="${profileDir}" ./scripts/start-chrome.sh &`,
+      "",
+      cfMode === "token"
+        ? `# Install/run Cloudflare Tunnel via Dashboard Token:\n# sudo cloudflared service install "$(cat "${cfTokenFile}")"\ncloudflared tunnel run --token "$(cat "${cfTokenFile}")"`
+        : cfMode === "named"
+        ? `# Run Cloudflare Named Tunnel with generated config.yml:\ncloudflared tunnel --config ./cloudflared-config.yml run ${cfTunnelName}`
+        : cfMode === "quick"
+        ? `cloudflared tunnel --url http://127.0.0.1:${brokerPort}`
+        : "# Cloudflare disabled (LAN direct mode)."
+    ].join("\n");
+    list.push({ name: "deploy-linux-host.sh", label: "Linux 一键部署脚本 (.sh)", content: deploySh, secret: false, executable: true });
+  }
+
+  if (cfMode === "named") {
+    const cfYaml = [
+      `# Cloudflare Named Tunnel config for GemLatch Broker`,
+      `tunnel: ${cfTunnelId}`,
+      `credentials-file: ${cfCredsFile}`,
+      "",
+      "ingress:",
+      `  - hostname: ${cfHost}`,
+      `    service: http://127.0.0.1:${brokerPort}`,
+      "    originRequest:",
+      "      connectTimeout: 10s",
+      "      keepAliveTimeout: 90s",
+      "      noTLSVerify: false",
+      "  - service: http_status:404"
+    ].join("\n");
+    list.push({ name: "cloudflared-config.yml", label: "Cloudflare config.yml", content: cfYaml, secret: false, executable: false });
+  } else if (cfMode === "token") {
+    const tokenDoc = cfToken || "# Paste your Cloudflare Zero Trust Tunnel Token here (single line, no quotes)";
+    list.push({ name: "cloudflared.token", label: "Cloudflare Tunnel Token 文件", content: tokenDoc, secret: true, executable: false });
+  }
+
+  const primaryUrl = (cfMode === "token" || cfMode === "named")
+    ? `https://${cfHost}`
+    : (cfMode === "quick" ? "https://<replace-with-trycloudflare-url>" : `http://${lanIp}:${brokerPort}`);
+  const fallbackUrl = (bindMode === "dual" && (cfMode === "token" || cfMode === "named"))
+    ? `http://${lanIp}:${brokerPort}`
+    : "";
+
+  const wsLines = [
+    "# Matching Workstation config (~/.config/gemlatch/config.toml)",
+    `broker_url = "${primaryUrl}"`
+  ];
+  if (fallbackUrl) wsLines.push(`broker_fallback_url = "${fallbackUrl}"`);
+  if (brokerToken) {
+    wsLines.push(`broker_token = "${brokerToken}"`);
+  } else {
+    wsLines.push(`# broker_token_file = "~/.config/gemlatch/broker.token"`);
+  }
+  wsLines.push(`client_id = "dev-workstation-01"`);
+  wsLines.push(`log_level = "${logLevel}"`);
+  wsLines.push(`log_max_mb = ${logMaxMb}`);
+  list.push({ name: "workstation-config.toml", label: "配套开发机 config.toml", content: wsLines.join("\n"), secret: Boolean(brokerToken), executable: false });
+
+  return list;
+}
+
+function renderAll() {
+  artifacts = buildHostArtifacts();
+  if (activeArtifactIdx >= artifacts.length) activeArtifactIdx = 0;
+  const tabsEl = document.getElementById("artifactTabs");
+  tabsEl.innerHTML = artifacts.map((a, idx) =>
+    `<button class="out-tab ${idx === activeArtifactIdx ? "active" : ""}" onclick="selectArtifact(${idx})">${a.label}</button>`
+  ).join("");
+  document.getElementById("artifactCode").textContent = artifacts[activeArtifactIdx]?.content || "";
+  renderWorkstation();
+  renderGateway();
+}
+
+function selectArtifact(idx) {
+  activeArtifactIdx = idx;
+  renderAll();
+}
+
+function renderWorkstation() {
+  const lines = ["# GemLatch Workstation config (~/.config/gemlatch/config.toml)"];
+  const strField = (k, id) => {
+    const v = val(id);
+    if (v) lines.push(`${k} = ${JSON.stringify(v)}`);
+  };
+  strField("broker_url", "w_broker_url");
+  strField("broker_fallback_url", "w_broker_fallback_url");
+  strField("broker_token", "w_broker_token");
+  strField("broker_token_file", "w_broker_token_file");
+  strField("client_id", "w_client_id");
+  strField("mention", "w_mention");
+  strField("ui_mode", "w_ui_mode");
+  strField("web_model", "w_web_model");
+  strField("log_level", "w_log_level");
+  strField("log_file", "w_log_file");
+  const maxMb = val("w_log_max_mb");
+  if (maxMb !== "") lines.push(`log_max_mb = ${parseInt(maxMb, 10)}`);
+  document.getElementById("wsTomlPreview").textContent = lines.join("\n") + "\n";
+}
+
+function renderGateway() {
+  const root = val("g_root") || (hostOs === "windows" ? "C:\\work\\my-repo" : "/path/to/my-repo");
+  const port = parseInt(val("g_port") || "3006", 10);
+  const logLevel = val("g_log_level") || "debug";
+  const cfHost = val("g_cf_host") || "mcp.example.com";
+  const flags = [`--root "${root}"`, `--port ${port}`, `--log-level ${logLevel}`];
+  if (document.getElementById("g_shell").checked) flags.push("--enable-shell-exec");
+  if (document.getElementById("g_delegate").checked) flags.push("--enable-delegate");
+  if (document.getElementById("g_image").checked) flags.push("--enable-read-image");
+  if (document.getElementById("g_unrestricted").checked) flags.push("--unrestricted-fs");
+  const exe = hostOs === "windows" ? "gemlatch.exe" : "gemlatch";
+  const out = [
+    `# 1. 启动本地 MCP 网关 (仅绑定 127.0.0.1:${port}):`,
+    `${exe} ${flags.join(" ")}`,
+    "",
+    `# 2. 通过 Cloudflare Tunnel 暴露给 Gemini Web MCP Connector:`,
+    `#    - Zero Trust Dashboard Public Hostname: https://${cfHost} -> http://127.0.0.1:${port}`,
+    `#    - 或临时测试: cloudflared tunnel --url http://127.0.0.1:${port}`,
+    "",
+    `# 3. 本地紧急制动控制台: http://127.0.0.1:${port}/ui`,
+    `# 4. Gemini Web 接入地址: https://${cfHost}/mcp/<43字符 secret.key>`
+  ].join("\n");
+  document.getElementById("gwPreview").textContent = out;
+}
+
+function syncFromHostToWorkstation() {
+  const cfMode = val("cf_mode");
+  const cfHost = val("cf_hostname") || "broker.example.com";
+  const brokerPort = val("h_broker_port") || "3007";
+  const lanIp = val("h_lan_ip") || "192.168.1.50";
+  const bindMode = val("h_bind_mode");
+  document.getElementById("w_broker_url").value =
+    (cfMode === "token" || cfMode === "named") ? `https://${cfHost}` : `http://${lanIp}:${brokerPort}`;
+  document.getElementById("w_broker_fallback_url").value =
+    (bindMode === "dual" && (cfMode === "token" || cfMode === "named")) ? `http://${lanIp}:${brokerPort}` : "";
+  if (val("h_token")) document.getElementById("w_broker_token").value = val("h_token");
+  document.getElementById("w_log_level").value = val("h_log_level");
+  document.getElementById("w_log_max_mb").value = val("h_log_max_mb");
+  renderWorkstation();
+  toast(currentLang === "zh" ? "已从服务端配置同步参数" : "Synced from Server tab");
+}
+
+async function apiPost(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-GemLatch-Setup-Token": CSRF_TOKEN
+    },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function detectEnv() {
+  const el = document.getElementById("detectSummary");
+  try {
+    const r = await fetch("/api/detect");
+    if (!r.ok) throw new Error("offline");
+    detected = await r.json();
+    document.getElementById("modeBadge").textContent = "Loopback Local API";
+    document.getElementById("modeBadge").className = "pill ok";
+    hostOs = detected.os === "windows" ? "windows" : "linux";
+    document.getElementById("osWinBtn").classList.toggle("active", hostOs === "windows");
+    document.getElementById("osLinuxBtn").classList.toggle("active", hostOs === "linux");
+    applyOsDefaults(hostOs);
+    document.getElementById("h_out_dir").value = detected.output_dir || detected.cwd || ".";
+    document.getElementById("g_root").value = detected.cwd || ".";
+    if (detected.existing_config) {
+      const c = detected.existing_config;
+      const setIf = (id, v) => { if (v !== null && v !== undefined) document.getElementById(id).value = String(v); };
+      setIf("w_broker_url", c.broker_url);
+      setIf("w_broker_fallback_url", c.broker_fallback_url);
+      setIf("w_broker_token", c.broker_token);
+      setIf("w_broker_token_file", c.broker_token_file);
+      setIf("w_client_id", c.client_id);
+      setIf("w_mention", c.mention);
+      setIf("w_ui_mode", c.ui_mode);
+      setIf("w_web_model", c.web_model);
+      setIf("w_log_level", c.log_level);
+      setIf("w_log_file", c.log_file);
+      setIf("w_log_max_mb", c.log_max_mb);
+    }
+    el.innerHTML =
+      `<span>OS: <b>${detected.os}</b></span>` +
+      `<span>Chrome: <b style="color:${detected.chrome_path ? "var(--ok)" : "var(--warn)"}">${detected.chrome_path ? "已检测到" : "未找到"}</b></span>` +
+      `<span>cloudflared: <b style="color:${detected.cloudflared_path ? "var(--ok)" : "var(--warn)"}">${detected.cloudflared_path ? "已检测到" : "未在 PATH"}</b></span>` +
+      `<span>config.toml: <code>${detected.config_path || "N/A"}</code></span>`;
+  } catch (_) {
+    document.getElementById("modeBadge").textContent = "Offline Preview Mode";
+    document.getElementById("modeBadge").className = "pill warn";
+    el.textContent = "当前为纯静态离线预览模式（通过 gemlatch setup 启动可开启自动检测与一键保存）。";
+    applyOsDefaults(hostOs);
+  }
+  renderAll();
+}
+
+async function generateBrokerToken() {
+  try {
+    const res = await apiPost("/api/generate-token", { save: false });
+    document.getElementById("h_token").value = res.token;
+    renderAll();
+    toast("已生成 256-bit Broker Token");
+  } catch (_) {
+    const arr = new Uint8Array(32);
+    crypto.getRandomValues(arr);
+    const b64 = btoa(String.fromCharCode(...arr)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    document.getElementById("h_token").value = b64;
+    renderAll();
+    toast("已生成 256-bit Broker Token (浏览器本地)");
+  }
+}
+
+async function testCdp() {
+  const port = parseInt(val("h_cdp_port") || "9222", 10);
+  try {
+    const res = await apiPost("/api/test-cdp", { cdp_port: port });
+    toast(res.ok ? `Chrome CDP 127.0.0.1:${port} 正常（${res.targets} 个标签页）` : `CDP 不可达：${res.error}`);
+  } catch (e) {
+    toast("CDP 检测失败：" + e.message);
+  }
+}
+
+async function testBrokerConn() {
+  const box = document.getElementById("brokerTestResult");
+  box.classList.remove("hidden");
+  box.textContent = "正在连接 Broker...";
+  try {
+    const res = await apiPost("/api/test-broker", {
+      broker_url: val("w_broker_url"),
+      broker_token: val("w_broker_token"),
+      broker_token_file: val("w_broker_token_file")
+    });
+    box.textContent = res.ok
+      ? `连接成功！版本: ${res.health.version} | CDP: ${res.health.cdp_reachable ? "可达" : "不可达"} (端口 ${res.health.cdp_port}) | 活跃会话: ${(res.health.active_sessions || []).length}`
+      : `连接失败：${res.error}`;
+  } catch (e) {
+    box.textContent = "测试失败：" + e.message;
+  }
+}
+
+async function saveWorkstationConfig() {
+  const box = document.getElementById("wsSaveResult");
+  box.classList.remove("hidden");
+  try {
+    const res = await apiPost("/api/save-workstation-config", {
+      broker_url: val("w_broker_url") || null,
+      broker_fallback_url: val("w_broker_fallback_url") || null,
+      broker_token: val("w_broker_token") || null,
+      broker_token_file: val("w_broker_token_file") || null,
+      client_id: val("w_client_id") || null,
+      mention: val("w_mention") || null,
+      ui_mode: val("w_ui_mode") || null,
+      web_model: val("w_web_model") || null,
+      log_level: val("w_log_level") || null,
+      log_file: val("w_log_file") || null,
+      log_max_mb: val("w_log_max_mb") !== "" ? parseInt(val("w_log_max_mb"), 10) : null
+    });
+    box.textContent = `已保存至：${res.path}` + (res.backup_path ? `（旧配置已备份至 ${res.backup_path}）` : "");
+    toast("config.toml 保存成功");
+  } catch (e) {
+    box.textContent = "保存失败：" + e.message;
+  }
+}
+
+async function saveHostBundle() {
+  const box = document.getElementById("hostSaveResult");
+  box.classList.remove("hidden");
+  try {
+    const res = await apiPost("/api/save-host-files", {
+      output_dir: val("h_out_dir") || ".",
+      files: artifacts.map(a => ({ name: a.name, content: a.content, secret: a.secret, executable: a.executable }))
+    });
+    box.textContent = "已写入以下文件：\n" + res.written.map(p => "  - " + p).join("\n");
+    toast("服务端全套配置已保存");
+  } catch (e) {
+    box.textContent = "保存失败：" + e.message;
+  }
+}
+
+function copyText(text) {
+  navigator.clipboard.writeText(text).then(() => toast("已复制到剪贴板")).catch(() => toast("复制失败，请手动复制"));
+}
+
+function copyActiveArtifact() {
+  if (artifacts[activeArtifactIdx]) copyText(artifacts[activeArtifactIdx].content);
+}
+
+function downloadActiveArtifact() {
+  const item = artifacts[activeArtifactIdx];
+  if (!item) return;
+  const blob = new Blob([item.content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = item.name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+detectEnv();
+</script>
+</body>
+</html>

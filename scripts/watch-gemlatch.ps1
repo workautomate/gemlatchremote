@@ -24,9 +24,12 @@ param(
     [int]$DefaultTtlSec = 600,
     [string]$GemlatchBin = '',
     [string]$ChromePath = '',
+    [string]$SelectorsFile = '',
     [string]$NotifyWebhook = '',
+    [string]$NovncUrl = '',
     [string]$CloudflaredBin = '',
     [string]$CloudflaredTunnelName = '',
+    [string]$CloudflaredTokenFile = '',
     [string[]]$CloudflaredArgs = @(),
     [int]$CheckIntervalSec = 15,
     [int]$FailThreshold = 3,
@@ -68,17 +71,27 @@ if ([string]::IsNullOrWhiteSpace($GemlatchBin)) {
     }
 }
 
-if ($CloudflaredArgs.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($CloudflaredTunnelName)) {
+$useCloudflaredTokenFile = -not [string]::IsNullOrWhiteSpace($CloudflaredTokenFile)
+if ($CloudflaredArgs.Count -eq 0 -and -not $useCloudflaredTokenFile -and -not [string]::IsNullOrWhiteSpace($CloudflaredTunnelName)) {
     $CloudflaredArgs = @('tunnel', 'run', $CloudflaredTunnelName)
 }
-$useCloudflared = ($CloudflaredArgs.Count -gt 0)
+$useCloudflared = ($CloudflaredArgs.Count -gt 0 -or $useCloudflaredTokenFile)
 if ($useCloudflared -and [string]::IsNullOrWhiteSpace($CloudflaredBin)) {
     $cfCmd = Get-Command cloudflared.exe -ErrorAction SilentlyContinue
     if ($null -ne $cfCmd) {
         $CloudflaredBin = $cfCmd.Source
     } else {
-        throw 'watch-gemlatch.ps1: -CloudflaredArgs was specified, but cloudflared.exe was not found on PATH.'
+        throw 'watch-gemlatch.ps1: Cloudflare tunnel was configured, but cloudflared.exe was not found on PATH.'
     }
+}
+
+function Format-ProcessArg {
+    param([string]$Value)
+    if ($null -eq $Value) { return '""' }
+    if ($Value -match '[\s"]') {
+        return ('"{0}"' -f ($Value -replace '"', '\"'))
+    }
+    return $Value
 }
 
 $rng = New-Object System.Random
@@ -187,26 +200,50 @@ function Start-BrokerChild {
     if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
         $brokerArgs += @('--allow-cidrs', $AllowCidrs)
     }
+    if (-not [string]::IsNullOrWhiteSpace($SelectorsFile)) {
+        $brokerArgs += @('--selectors', $SelectorsFile)
+    }
     if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
         $brokerArgs += @('--notify-webhook', $NotifyWebhook)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($NovncUrl)) {
+        $brokerArgs += @('--novnc-url', $NovncUrl)
     }
     $brokerLogFile = Join-Path $LogDir 'broker.log'
     if (-not [string]::IsNullOrWhiteSpace($BrokerLogLevel)) {
         $brokerArgs += @('--log-level', $BrokerLogLevel)
     }
     $brokerArgs += @('--log-file', $brokerLogFile, '--log-max-mb', $MaxLogMB.ToString())
+    $quotedArgs = @($brokerArgs | ForEach-Object { Format-ProcessArg $_ })
     $outLog = Join-Path $LogDir 'broker-stdout.log'
     $errLog = Join-Path $LogDir 'broker-stderr.log'
-    Write-WatchLog 'INFO' ("Starting broker: {0} {1}" -f $GemlatchBin, ($brokerArgs -join ' '))
-    return Start-Process -FilePath $GemlatchBin -ArgumentList $brokerArgs -PassThru -WindowStyle Hidden `
+    Write-WatchLog 'INFO' ("Starting broker: {0} {1}" -f $GemlatchBin, ($quotedArgs -join ' '))
+    return Start-Process -FilePath $GemlatchBin -ArgumentList $quotedArgs -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 }
 
 function Start-CloudflaredChild {
     $outLog = Join-Path $LogDir 'cloudflared-stdout.log'
     $errLog = Join-Path $LogDir 'cloudflared-stderr.log'
-    Write-WatchLog 'INFO' ("Starting cloudflared: {0} {1}" -f $CloudflaredBin, ($CloudflaredArgs -join ' '))
-    return Start-Process -FilePath $CloudflaredBin -ArgumentList $CloudflaredArgs -PassThru -WindowStyle Hidden `
+    $effectiveArgs = @()
+    $displayArgs = ''
+    if ($useCloudflaredTokenFile) {
+        if (-not (Test-Path -LiteralPath $CloudflaredTokenFile -PathType Leaf)) {
+            throw "watch-gemlatch.ps1: CloudflaredTokenFile does not exist: $CloudflaredTokenFile"
+        }
+        $cfToken = (Get-Content -LiteralPath $CloudflaredTokenFile -Raw -ErrorAction Stop).Trim()
+        if ([string]::IsNullOrWhiteSpace($cfToken)) {
+            throw "watch-gemlatch.ps1: CloudflaredTokenFile is empty: $CloudflaredTokenFile"
+        }
+        $effectiveArgs = @('tunnel', 'run', '--token', $cfToken)
+        $displayArgs = "tunnel run --token [REDACTED from $CloudflaredTokenFile]"
+    } else {
+        $effectiveArgs = $CloudflaredArgs
+        $displayArgs = ($effectiveArgs -join ' ')
+    }
+    $quotedArgs = @($effectiveArgs | ForEach-Object { Format-ProcessArg $_ })
+    Write-WatchLog 'INFO' ("Starting cloudflared: {0} {1}" -f $CloudflaredBin, $displayArgs)
+    return Start-Process -FilePath $CloudflaredBin -ArgumentList $quotedArgs -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 }
 
