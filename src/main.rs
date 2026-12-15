@@ -687,10 +687,7 @@ async fn main() {
                         std::process::exit(1);
                     }
                     Err(err) => {
-                        eprintln!(
-                            "gemlatch imagine: failed to read {}: {err}",
-                            path.display()
-                        );
+                        eprintln!("gemlatch imagine: failed to read {}: {err}", path.display());
                         std::process::exit(1);
                     }
                 },

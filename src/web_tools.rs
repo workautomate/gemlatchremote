@@ -590,9 +590,8 @@ pub async fn run_research(opts: ResearchOptions) -> i32 {
 
         // Wait until either the Research Plan was confirmed OR 25s have passed
         // (so we don't prematurely finish while the "Start research" card is still rendering).
-        let ready_to_settle = plan_confirmed
-            || !opts.auto_confirm
-            || started.elapsed() >= Duration::from_secs(25);
+        let ready_to_settle =
+            plan_confirmed || !opts.auto_confirm || started.elapsed() >= Duration::from_secs(25);
 
         if has_new_reply && ready_to_settle {
             if reply_text.len() == last_len

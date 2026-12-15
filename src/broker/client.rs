@@ -665,7 +665,9 @@ pub async fn resolve_reachable_broker_url(
     token: Option<&str>,
     probe_timeout: Duration,
 ) -> Option<String> {
-    let primary = primary.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let primary = primary
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let fallback = fallback
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());

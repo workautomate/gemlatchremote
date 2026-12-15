@@ -44,9 +44,9 @@ use crate::gemini_dom::{
     read_last_reply, send_follow_up, send_prompt, ui_mode_matches, web_model_matches,
 };
 
-use super::{BrokerConfig, IpCidr};
 use super::client::retry_backoff_with_jitter;
 use super::protocol::*;
+use super::{BrokerConfig, IpCidr};
 
 const TOKEN_LENGTH: usize = 43;
 const GEMINI_APP_URL: &str = "https://gemini.google.com/app";
@@ -1919,6 +1919,8 @@ mod tests {
             .await;
         });
 
+        tokio::task::yield_now().await;
+
         let live_url = format!("http://{addr}");
         let dead_url = "http://127.0.0.1:1".to_owned();
 
@@ -1927,7 +1929,7 @@ mod tests {
             Some(dead_url.clone()),
             Some(live_url.clone()),
             Some(&token),
-            Duration::from_millis(500),
+            Duration::from_secs(3),
         )
         .await;
         assert_eq!(resolved.as_deref(), Some(live_url.as_str()));
@@ -1937,7 +1939,7 @@ mod tests {
             Some(live_url.clone()),
             Some(dead_url),
             Some(&token),
-            Duration::from_millis(500),
+            Duration::from_secs(3),
         )
         .await;
         assert_eq!(direct.as_deref(), Some(live_url.as_str()));

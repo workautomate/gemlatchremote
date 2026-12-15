@@ -1481,7 +1481,8 @@ pub async fn activate_web_tool(
 ) -> Result<bool, DomError> {
     prepare_interactive_focus(cdp).await?;
     let tokens_json = serde_json::to_string(tool.match_tokens()).unwrap_or_else(|_| "[]".into());
-    let upload_json = serde_json::to_string(&selectors.upload_button).unwrap_or_else(|_| "[]".into());
+    let upload_json =
+        serde_json::to_string(&selectors.upload_button).unwrap_or_else(|_| "[]".into());
 
     // Step 1: check if tool chip/button is directly visible on the page.
     let direct_js = format!(
@@ -1997,7 +1998,10 @@ attachment_preview = [".my-preview"]
             WebToolKind::parse("create_image"),
             Some(WebToolKind::CreateImage)
         );
-        assert_eq!(WebToolKind::parse("imagine"), Some(WebToolKind::CreateImage));
+        assert_eq!(
+            WebToolKind::parse("imagine"),
+            Some(WebToolKind::CreateImage)
+        );
         assert_eq!(WebToolKind::parse("unknown"), None);
     }
 }
