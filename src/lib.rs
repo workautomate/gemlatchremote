@@ -11,6 +11,7 @@ pub mod guard;
 pub mod install_rule;
 pub mod jobs;
 pub mod local_http;
+pub mod logging;
 mod preflight;
 pub mod process;
 mod read_output;

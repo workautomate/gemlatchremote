@@ -59,6 +59,38 @@ pub(super) struct Cli {
     pub(super) no_redact: bool,
     #[arg(long)]
     pub(super) rotate_key: bool,
+    /// Structured log level: off, error, warn, info, debug, trace (env: GEMLATCH_LOG).
+    #[arg(long, global = true, value_enum)]
+    pub(super) log_level: Option<CliLogLevel>,
+    /// Optional rotating log file path (env: GEMLATCH_LOG_FILE).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub(super) log_file: Option<PathBuf>,
+    /// Max size in MiB before rotating --log-file (default 10; 0 disables rotation; env: GEMLATCH_LOG_MAX_MB).
+    #[arg(long, global = true, value_name = "MB")]
+    pub(super) log_max_mb: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(super) enum CliLogLevel {
+    Off,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+impl CliLogLevel {
+    pub(super) const fn to_log_level(self) -> gemlatch::logging::LogLevel {
+        match self {
+            Self::Off => gemlatch::logging::LogLevel::Off,
+            Self::Error => gemlatch::logging::LogLevel::Error,
+            Self::Warn => gemlatch::logging::LogLevel::Warn,
+            Self::Info => gemlatch::logging::LogLevel::Info,
+            Self::Debug => gemlatch::logging::LogLevel::Debug,
+            Self::Trace => gemlatch::logging::LogLevel::Trace,
+        }
+    }
 }
 
 pub(super) fn parse_read_root_arg(raw: &str) -> Result<gemlatch::sandbox::ReadRootSpec, String> {

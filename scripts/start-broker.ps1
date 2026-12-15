@@ -12,6 +12,9 @@ param(
     [string]$NotifyWebhook = '',
     [string]$NovncUrl = '',
     [string]$GemlatchBin = '',
+    [string]$LogLevel = 'info',
+    [string]$LogFile = '',
+    [int]$LogMaxMB = 10,
     [switch]$AutoStartChrome,
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile')
 )
@@ -78,6 +81,12 @@ if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($NovncUrl)) {
     $brokerArgs += @('--novnc-url', $NovncUrl)
+}
+if (-not [string]::IsNullOrWhiteSpace($LogLevel)) {
+    $brokerArgs += @('--log-level', $LogLevel)
+}
+if (-not [string]::IsNullOrWhiteSpace($LogFile)) {
+    $brokerArgs += @('--log-file', $LogFile, '--log-max-mb', $LogMaxMB.ToString())
 }
 
 Write-Host ("Starting gemlatch broker on {0} (cdp=127.0.0.1:{1}, token={2})..." -f $BindAddr, $CdpPort, $TokenFile) -ForegroundColor Cyan

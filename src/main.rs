@@ -49,6 +49,9 @@ struct UserConfig {
     broker_token: Option<String>,
     broker_token_file: Option<std::path::PathBuf>,
     client_id: Option<String>,
+    log_level: Option<String>,
+    log_file: Option<std::path::PathBuf>,
+    log_max_mb: Option<u64>,
 }
 
 fn user_home_dir() -> Option<std::path::PathBuf> {
@@ -117,7 +120,7 @@ fn resolve_broker_token(
     cli_token_file: Option<std::path::PathBuf>,
     cfg: &UserConfig,
 ) -> Option<String> {
-    cli_token
+    let resolved = cli_token
         .or_else(|| cli_token_file.as_deref().and_then(read_token_file))
         .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
         .or_else(|| {
@@ -128,7 +131,85 @@ fn resolve_broker_token(
         .or_else(|| cfg.broker_token.clone())
         .or_else(|| cfg.broker_token_file.as_deref().and_then(read_token_file))
         .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    if let Some(tok) = &resolved {
+        gemlatch::logging::register_secret(tok);
+    }
+    resolved
+}
+
+fn init_logging(cli: &Cli, cfg: &UserConfig) {
+    let default_level = match &cli.command {
+        None | Some(Commands::Broker(_)) | Some(Commands::DelegateWorker { .. }) => {
+            gemlatch::logging::LogLevel::Info
+        }
+        Some(_) => gemlatch::logging::LogLevel::Warn,
+    };
+    let level = if let Some(cli_level) = cli.log_level {
+        cli_level.to_log_level()
+    } else if let Ok(raw) = std::env::var("GEMLATCH_LOG")
+        && !raw.trim().is_empty()
+    {
+        match gemlatch::logging::LogLevel::parse(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                eprintln!("gemlatch: warning: {err}; using default level");
+                default_level
+            }
+        }
+    } else if let Some(raw) = cfg.log_level.as_deref()
+        && !raw.trim().is_empty()
+    {
+        match gemlatch::logging::LogLevel::parse(raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                eprintln!("gemlatch: warning: config.toml log_level: {err}; using default level");
+                default_level
+            }
+        }
+    } else {
+        default_level
+    };
+
+    let file = cli
+        .log_file
+        .clone()
+        .or_else(|| {
+            std::env::var_os("GEMLATCH_LOG_FILE")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .or_else(|| cfg.log_file.clone())
+        .map(|p| expand_tilde(&p));
+
+    let max_mb = cli
+        .log_max_mb
+        .or_else(|| {
+            std::env::var("GEMLATCH_LOG_MAX_MB")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })
+        .or(cfg.log_max_mb)
+        .unwrap_or(gemlatch::logging::DEFAULT_LOG_MAX_MB);
+
+    let log_cfg = gemlatch::logging::LogConfig {
+        level,
+        file: file.clone(),
+        max_file_bytes: max_mb.saturating_mul(1024 * 1024),
+        max_backups: gemlatch::logging::DEFAULT_LOG_BACKUPS,
+        stderr: true,
+    };
+    if let Err(err) = gemlatch::logging::init(log_cfg) {
+        eprintln!("gemlatch: warning: failed to initialize log file: {err}");
+    }
+    gemlatch::log_debug!(
+        target: "gemlatch::init",
+        "logging initialized: level={} file={} max_mb={}",
+        level.as_str(),
+        file.as_ref()
+            .map_or_else(|| "<stderr-only>".to_owned(), |p| p.display().to_string()),
+        max_mb
+    );
 }
 
 async fn resolve_effective_broker_url(
@@ -224,6 +305,7 @@ async fn run(cli: Cli) -> AppResult<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, cli.port)).await?;
     let address = listener.local_addr()?;
     let key = load_key(&key_file, cli.rotate_key)?;
+    gemlatch::logging::register_secret(key.as_str());
     let tools = tools.with_redaction(cli.no_redact, Some(key.as_str()))?;
     let runtime = if enable_delegate {
         let parent = allowlist.parent().expect("absolute allowlist path");
@@ -309,6 +391,8 @@ async fn run(cli: Cli) -> AppResult<()> {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
+    let startup_cfg = load_user_config();
+    init_logging(&cli, &startup_cfg);
     match cli.command {
         Some(Commands::Wait {
             task_id,
