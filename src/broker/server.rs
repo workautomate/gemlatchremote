@@ -1483,7 +1483,10 @@ mod tests {
         }
         // Subsequent attempt (even with valid token from same IP) is rate-limited with 429.
         let good_client = BrokerClient::new(&addr.to_string(), token).unwrap();
-        let banned = good_client.health(Duration::from_secs(3)).await.unwrap_err();
+        let banned = good_client
+            .health(Duration::from_secs(3))
+            .await
+            .unwrap_err();
         assert!(matches!(
             banned,
             BrokerClientError::HttpStatus { status: 429, .. }

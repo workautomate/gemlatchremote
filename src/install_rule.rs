@@ -365,11 +365,7 @@ fn render_rule(opts: &InstallRuleOptions, script: &Path) -> io::Result<String> {
         ("--ui-mode", "-UiMode", opts.ui_mode.as_deref()),
         ("--web-model", "-WebModel", opts.web_model.as_deref()),
         ("--broker-url", "-BrokerUrl", opts.broker_url.as_deref()),
-        (
-            "--broker-token-file",
-            "-BrokerTokenFile",
-            broker_token_file,
-        ),
+        ("--broker-token-file", "-BrokerTokenFile", broker_token_file),
     ] {
         if let Some(value) = value {
             let flag = if cfg!(windows) { ps_flag } else { option };

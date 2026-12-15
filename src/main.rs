@@ -82,14 +82,20 @@ fn load_user_config() -> UserConfig {
         Ok(s) => s,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return UserConfig::default(),
         Err(err) => {
-            eprintln!("gemlatch: warning: failed to read {}: {err}", path.display());
+            eprintln!(
+                "gemlatch: warning: failed to read {}: {err}",
+                path.display()
+            );
             return UserConfig::default();
         }
     };
     match toml::from_str::<UserConfig>(&raw) {
         Ok(cfg) => cfg,
         Err(err) => {
-            eprintln!("gemlatch: warning: failed to parse {}: {err}", path.display());
+            eprintln!(
+                "gemlatch: warning: failed to parse {}: {err}",
+                path.display()
+            );
             UserConfig::default()
         }
     }

@@ -853,9 +853,7 @@ mod resource_tests {
                 *seen_peer.lock().unwrap() = Some(value.clone());
                 websocket
                     .send(Message::Text(
-                        json!({"id": value["id"], "result": {}})
-                            .to_string()
-                            .into(),
+                        json!({"id": value["id"], "result": {}}).to_string().into(),
                     ))
                     .await
                     .unwrap();

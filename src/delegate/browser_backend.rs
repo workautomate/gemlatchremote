@@ -137,7 +137,9 @@ impl BrowserBackend {
                         Err(err) => return Err(map_broker_error(err)),
                     }
                 }
-                Err(map_broker_error(last_err.expect("retry loop captured error")))
+                Err(map_broker_error(
+                    last_err.expect("retry loop captured error"),
+                ))
             }
         }
     }

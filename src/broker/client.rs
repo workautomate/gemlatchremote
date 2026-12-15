@@ -24,7 +24,9 @@ const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum BrokerClientError {
-    #[error("invalid broker url '{0}': expected host:port, http://host[:port], or https://host[:port]")]
+    #[error(
+        "invalid broker url '{0}': expected host:port, http://host[:port], or https://host[:port]"
+    )]
     InvalidUrl(String),
     #[error("broker I/O error: {0}")]
     Io(#[from] io::Error),
@@ -281,7 +283,10 @@ impl BrokerClient {
                 .set_permissions(std::fs::Permissions::from_mode(0o600));
         }
         let escaped_token = self.token.replace('\\', "\\\\").replace('"', "\\\"");
-        writeln!(cfg_file, "header = \"Authorization: Bearer {escaped_token}\"")?;
+        writeln!(
+            cfg_file,
+            "header = \"Authorization: Bearer {escaped_token}\""
+        )?;
         cfg_file.flush()?;
 
         let max_time_sec = timeout.as_secs().max(1);
@@ -350,7 +355,9 @@ impl BrokerClient {
         }
 
         if output.stdout.len() > MAX_RESPONSE_BODY + 16 {
-            return Err(BrokerClientError::Protocol("response exceeds 16 MiB".into()));
+            return Err(BrokerClientError::Protocol(
+                "response exceeds 16 MiB".into(),
+            ));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let Some((resp_body, code_str)) = stdout.rsplit_once('\n') else {
@@ -358,10 +365,9 @@ impl BrokerClient {
                 "missing HTTP status trailer from curl".into(),
             ));
         };
-        let status = code_str
-            .trim()
-            .parse::<u16>()
-            .map_err(|_| BrokerClientError::Protocol(format!("invalid HTTP status '{code_str}'")))?;
+        let status = code_str.trim().parse::<u16>().map_err(|_| {
+            BrokerClientError::Protocol(format!("invalid HTTP status '{code_str}'"))
+        })?;
         if status == 0 {
             return Err(BrokerClientError::Protocol(
                 "curl returned HTTP status 000 (connection failed)".into(),
@@ -613,7 +619,9 @@ mod tests {
         assert_eq!(c3.port, 80);
 
         assert!(BrokerClient::new("ftp://broker.example.com:3007", "tok").is_err());
-        assert!(BrokerClient::new("http://broker.example.com:3007", "tok\r\nX-Injected: 1").is_err());
+        assert!(
+            BrokerClient::new("http://broker.example.com:3007", "tok\r\nX-Injected: 1").is_err()
+        );
         assert!(validate_session_id("brk_abc123").is_ok());
         assert!(validate_session_id("brk_abc\r\n").is_err());
         assert!(validate_session_id("../evil").is_err());
