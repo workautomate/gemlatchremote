@@ -264,6 +264,34 @@ pub(super) fn app(
     app_with_max_mcp_body(server, manager, key, port, shutdown, MAX_MCP_BODY_BYTES)
 }
 
+async fn sse_safe_headers(
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    let is_sse = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/event-stream"));
+    if is_sse {
+        response.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache, no-transform"),
+        );
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static("x-accel-buffering"),
+            axum::http::HeaderValue::from_static("no"),
+        );
+    } else {
+        response.headers_mut().insert(
+            axum::http::header::VARY,
+            axum::http::HeaderValue::from_static("Accept-Encoding"),
+        );
+    }
+    response
+}
+
 pub(super) fn app_with_max_mcp_body(
     server: McpServer,
     manager: Arc<WorkspaceManager>,
@@ -303,6 +331,7 @@ pub(super) fn app_with_max_mcp_body(
     );
     let mcp = Router::new()
         .route_service("/mcp/{secret_key}", service)
+        .route_layer(middleware::from_fn(sse_safe_headers))
         .route_layer(middleware::from_fn_with_state(
             McpAuthState {
                 key: key.clone(),

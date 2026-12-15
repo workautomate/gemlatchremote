@@ -552,13 +552,16 @@ impl ToolOutput {
     }
 
     fn json(text: String) -> Self {
-        let mut output = Self::text(text);
-        output.is_error |= output
-            .content
-            .first()
-            .and_then(|block| block.as_text())
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text.text).ok())
-            .is_some_and(|value| value["error"].is_string());
+        let (compact_text, is_json_error) = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) => {
+                let err = value["error"].is_string();
+                let compact = serde_json::to_string(&value).unwrap_or(text);
+                (compact, err)
+            }
+            Err(_) => (text, false),
+        };
+        let mut output = Self::text(compact_text);
+        output.is_error |= is_json_error;
         output
     }
 
