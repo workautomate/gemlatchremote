@@ -422,6 +422,9 @@ impl AllowlistExecutor {
             });
         }
         let mut command = Command::new(&preset.program);
+        if program_name(&preset.program) == "git" {
+            command.args(crate::git_diff::GIT_SANDBOX_ARGS);
+        }
         command
             .args(&final_args)
             .current_dir(strip_verbatim_prefix(workdir))
@@ -506,16 +509,11 @@ impl AllowlistExecutor {
             final_args.extend_from_slice(args);
         }
         validate_final_args(preset, &final_args)?;
-        // Never invoke git's external diff/text conversion helpers or hooks/fsmonitor.
-        if program_name(&preset.config.program) == "git" {
-            if matches!(final_args.first().map(String::as_str), Some("diff" | "log")) {
-                final_args.splice(1..1, ["--no-ext-diff".into(), "--no-textconv".into()]);
-            }
-            let sandbox_prefix: Vec<String> = crate::git_diff::GIT_SANDBOX_ARGS
-                .iter()
-                .map(|&arg| arg.to_owned())
-                .collect();
-            final_args.splice(0..0, sandbox_prefix);
+        // Never invoke git's external diff/text conversion helpers.
+        if program_name(&preset.config.program) == "git"
+            && matches!(final_args.first().map(String::as_str), Some("diff" | "log"))
+        {
+            final_args.splice(1..1, ["--no-ext-diff".into(), "--no-textconv".into()]);
         }
         Ok((&preset.config, final_args))
     }
