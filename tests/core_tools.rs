@@ -425,6 +425,7 @@ async fn patch_preflight_refuses_duplicate_matches_and_invalid_paths_without_any
                     patch("b.rs", "same", "changed"),
                 ],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -451,6 +452,7 @@ async fn patch_preflight_refuses_duplicate_matches_and_invalid_paths_without_any
                         patch(bad_path, "x", "y"),
                     ],
                     verify: None,
+                    rollback_on_fail: false,
                 },
                 CancellationToken::new(),
             )
@@ -474,6 +476,7 @@ async fn patch_runs_real_cargo_check_persists_diff_and_rollback_restores_exact_o
             SafePatchArgs {
                 edits: vec![patch("src/lib.rs", "{ 1 }", "{ 2 }")],
                 verify: Some("cargo_check".into()),
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -525,6 +528,7 @@ async fn verify_failure_is_returned_and_ledgered_without_silent_rollback() {
             SafePatchArgs {
                 edits: vec![patch("src/lib.rs", "{ 1 }", "{ missing_symbol }")],
                 verify: Some("cargo_check".into()),
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -558,6 +562,32 @@ async fn verify_failure_is_returned_and_ledgered_without_silent_rollback() {
 }
 
 #[tokio::test]
+async fn verify_failure_with_rollback_on_fail_restores_snapshot_automatically() {
+    let (temp, tools) = workspace();
+    let original = b"pub fn answer() -> u8 { 1 }\n";
+    crate_fixture(&temp, original);
+    let result = tools
+        .safe_patch(
+            SafePatchArgs {
+                edits: vec![patch("src/lib.rs", "{ 1 }", "{ missing_symbol }")],
+                verify: Some("cargo_check".into()),
+                rollback_on_fail: true,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    assert!(
+        result.contains("[VERIFY RESULT] cargo_check\nstatus: Fail"),
+        "{result}"
+    );
+    assert!(result.contains("[AUTO-ROLLBACK] [RESTORED]"), "{result}");
+    assert!(!result.contains("files kept"), "{result}");
+    assert_eq!(fs::read(temp.path().join("src/lib.rs")).unwrap(), original);
+    let ledger = WorkspaceLedger::load(temp.path()).unwrap();
+    assert!(ledger.data().last_rollback.is_some());
+}
+
+#[tokio::test]
 async fn git_readonly_verify_returns_diff_snapshot_ledger_and_rollback() {
     let (temp, tools) = workspace();
     assert!(
@@ -584,6 +614,7 @@ async fn git_readonly_verify_returns_diff_snapshot_ledger_and_rollback() {
             SafePatchArgs {
                 edits: vec![patch("dup_fixture.txt", "DUP", "REPLACED")],
                 verify: Some("git_readonly".into()),
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -600,6 +631,7 @@ async fn git_readonly_verify_returns_diff_snapshot_ledger_and_rollback() {
             SafePatchArgs {
                 edits: vec![patch("dup_fixture.txt", "UNIQUE", "PATCHED")],
                 verify: Some("git_readonly".into()),
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -661,6 +693,7 @@ async fn custom_readonly_verify_and_large_diff_keep_verification_footer_visible(
             SafePatchArgs {
                 edits: vec![patch("large.txt", &original, &updated)],
                 verify: Some("rust_version".into()),
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -693,6 +726,7 @@ async fn verify_authorization_is_checked_before_writing_and_cancel_before_patch_
                 SafePatchArgs {
                     edits: vec![patch("file.rs", "old", "new")],
                     verify: Some(preset.into()),
+                    rollback_on_fail: false,
                 },
                 CancellationToken::new(),
             )
@@ -711,6 +745,7 @@ async fn verify_authorization_is_checked_before_writing_and_cancel_before_patch_
             SafePatchArgs {
                 edits: vec![patch("file.rs", "old", "new")],
                 verify: None,
+                rollback_on_fail: false,
             },
             cancel,
         )
@@ -731,6 +766,7 @@ async fn failed_ledger_commit_compensates_every_written_file() {
             SafePatchArgs {
                 edits: vec![patch("a.rs", "old", "new"), patch("b.rs", "old", "new")],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -764,6 +800,7 @@ async fn same_file_edits_are_sequential_and_multi_file_rollback_is_exact() {
                     patch("b.txt", "原始", "修改"),
                 ],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -797,6 +834,7 @@ async fn concurrent_patches_are_serialized_and_only_one_can_match_the_original()
         SafePatchArgs {
             edits: vec![patch("a.rs", "old", "first")],
             verify: None,
+            rollback_on_fail: false,
         },
         CancellationToken::new(),
     );
@@ -804,6 +842,7 @@ async fn concurrent_patches_are_serialized_and_only_one_can_match_the_original()
         SafePatchArgs {
             edits: vec![patch("a.rs", "old", "second")],
             verify: None,
+            rollback_on_fail: false,
         },
         CancellationToken::new(),
     );
@@ -1081,6 +1120,7 @@ async fn safe_patch_creates_nested_and_empty_files_with_verify_and_rollback() {
                     ),
                 ],
                 verify: Some("cargo_check".into()),
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -1153,6 +1193,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
             SafePatchArgs {
                 edits: vec![create_patch("existing.txt", "overwrite\n")],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -1169,6 +1210,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
             SafePatchArgs {
                 edits: vec![create_patch("existing_dir", "nope\n")],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -1189,6 +1231,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                     create: true,
                 }],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -1208,6 +1251,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                     create: true,
                 }],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -1224,6 +1268,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                     create_patch("dup_create.txt", "second\n"),
                 ],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
@@ -1250,6 +1295,7 @@ async fn safe_patch_create_rejects_existing_invalid_and_protected_paths() {
                 SafePatchArgs {
                     edits: vec![create_patch(bad_path, "nope\n")],
                     verify: None,
+                    rollback_on_fail: false,
                 },
                 CancellationToken::new(),
             )
@@ -1274,6 +1320,7 @@ async fn failed_ledger_commit_compensates_created_and_modified_files() {
                     patch("a.rs", "old", "new"),
                 ],
                 verify: None,
+                rollback_on_fail: false,
             },
             CancellationToken::new(),
         )
