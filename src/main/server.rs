@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::MAX_MCP_BODY_BYTES;
-use super::auth::{McpAuthState, SecretKey, authenticate_mcp, local_only};
+use super::auth::{McpAuthState, PairingStore, SecretKey, authenticate_mcp, local_only};
 
 #[derive(serde::Deserialize)]
 struct WaitQuery {
@@ -246,6 +246,12 @@ impl WorkspaceManager {
 pub(super) struct LocalAppState {
     pub(super) server: McpServer,
     pub(super) manager: Arc<WorkspaceManager>,
+    pub(super) pairing: Arc<PairingStore>,
+}
+
+#[derive(serde::Deserialize)]
+struct PairExchangeRequest {
+    code: String,
 }
 
 pub(super) fn app(
@@ -282,9 +288,12 @@ pub(super) fn app_with_max_mcp_body(
         ])
         .enforce_origin_validation();
     let guard = server.execution_guard();
+    let pairing = Arc::new(PairingStore::default());
+    let key = Arc::new(key);
     let local_state = LocalAppState {
         server: server.clone(),
         manager,
+        pairing: pairing.clone(),
     };
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -295,11 +304,31 @@ pub(super) fn app_with_max_mcp_body(
         .route_service("/mcp/{secret_key}", service)
         .route_layer(middleware::from_fn_with_state(
             McpAuthState {
-                key: Arc::new(key),
+                key: key.clone(),
                 max_body_bytes,
             },
             authenticate_mcp,
         ));
+    let pair_exchange = Router::new().route(
+        "/pair/exchange",
+        post(move |Json(req): Json<PairExchangeRequest>| {
+            let pairing = pairing.clone();
+            let key = key.clone();
+            async move {
+                if pairing.consume(&req.code) {
+                    Ok(Json(json!({
+                        "status": "paired",
+                        "mcp_path": format!("/mcp/{}", key.as_str()),
+                    })))
+                } else {
+                    Err((
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({ "error": "invalid_or_expired_pairing_code" })),
+                    ))
+                }
+            }
+        }),
+    );
     let local = Router::new()
         .route(
             "/health",
@@ -382,6 +411,16 @@ pub(super) fn app_with_max_mcp_body(
                     }
                 },
             ),
+        )
+        .route(
+            "/local/pair",
+            post(|State(state): State<LocalAppState>| async move {
+                let code = state.pairing.issue();
+                Json(json!({
+                    "code": code,
+                    "expires_in_sec": PairingStore::TTL_SECS,
+                }))
+            }),
         )
         .route(
             "/abort",
@@ -478,6 +517,7 @@ pub(super) fn app_with_max_mcp_body(
         .route_layer(middleware::from_fn(local_only));
     Router::new()
         .merge(mcp)
+        .merge(pair_exchange)
         .merge(local)
         .fallback(|| async { StatusCode::NOT_FOUND })
 }

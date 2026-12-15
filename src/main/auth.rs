@@ -2,7 +2,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, StatusCode, header::HOST, uri::Authority};
@@ -195,4 +196,85 @@ pub(super) async fn local_only(request: Request, next: Next) -> Result<Response,
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(next.run(request).await)
+}
+
+/// Single-use, 2-minute `XXXX-XXXX` pairing code store with brute-force attempt lockout.
+#[derive(Default)]
+pub(super) struct PairingStore {
+    inner: Mutex<Option<PairingEntry>>,
+}
+
+struct PairingEntry {
+    code: String,
+    expires_at: Instant,
+    failed_attempts: u8,
+}
+
+impl PairingStore {
+    pub(super) const TTL_SECS: u64 = 120;
+    const MAX_FAILURES: u8 = 5;
+
+    pub(super) fn issue(&self) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let mut raw = [0u8; 8];
+        rand::fill(&mut raw);
+        let mut code = String::with_capacity(9);
+        for (idx, b) in raw.iter().enumerate() {
+            if idx == 4 {
+                code.push('-');
+            }
+            code.push(ALPHABET[(*b as usize) % ALPHABET.len()] as char);
+        }
+        let mut slot = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(PairingEntry {
+            code: code.clone(),
+            expires_at: Instant::now() + Duration::from_secs(Self::TTL_SECS),
+            failed_attempts: 0,
+        });
+        code
+    }
+
+    pub(super) fn consume(&self, candidate: &str) -> bool {
+        let normalized = candidate.trim().to_ascii_uppercase();
+        let mut slot = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = slot.as_mut() else {
+            return false;
+        };
+        if Instant::now() >= entry.expires_at {
+            *slot = None;
+            return false;
+        }
+        let ok = entry.code.len() == normalized.len()
+            && bool::from(entry.code.as_bytes().ct_eq(normalized.as_bytes()));
+        if ok {
+            *slot = None;
+            return true;
+        }
+        entry.failed_attempts = entry.failed_attempts.saturating_add(1);
+        if entry.failed_attempts >= Self::MAX_FAILURES {
+            *slot = None;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[test]
+    fn pairing_code_is_single_use_and_locks_out_after_failures() {
+        let store = PairingStore::default();
+        let code = store.issue();
+        assert_eq!(code.len(), 9);
+        assert_eq!(code.as_bytes()[4], b'-');
+        assert!(store.consume(&code.to_ascii_lowercase()));
+        assert!(!store.consume(&code));
+
+        let code2 = store.issue();
+        for _ in 0..5 {
+            assert!(!store.consume("AAAA-AAAA"));
+        }
+        assert!(!store.consume(&code2));
+    }
 }
