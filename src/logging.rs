@@ -84,7 +84,8 @@ impl Default for LogConfig {
 static MAX_LEVEL: AtomicU8 = AtomicU8::new(LogLevel::Warn as u8);
 static STDERR_ENABLED: AtomicBool = AtomicBool::new(true);
 static FILE_SINK: LazyLock<Mutex<Option<RotatingFile>>> = LazyLock::new(|| Mutex::new(None));
-static REGISTERED_SECRETS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
+static REGISTERED_SECRETS: LazyLock<RwLock<Vec<String>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
 
 struct RedactionPatterns {
     mcp_path: Regex,
@@ -241,7 +242,9 @@ pub fn register_secret(secret: &str) {
     if trimmed.len() < MIN_REGISTERED_SECRET_LEN {
         return;
     }
-    let mut guard = REGISTERED_SECRETS.write().unwrap_or_else(|e| e.into_inner());
+    let mut guard = REGISTERED_SECRETS
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     if !guard.iter().any(|existing| existing == trimmed) {
         guard.push(trimmed.to_owned());
     }
