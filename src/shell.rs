@@ -175,14 +175,13 @@ pub fn clean_terminal_output(raw: &str) -> String {
 
     let text = if raw.contains("#< CLIXML") && raw.contains("<Objs") {
         let without_hdr = raw.replace("#< CLIXML", "");
-        let decoded = xml_tag_re
+        xml_tag_re
             .replace_all(&without_hdr, "")
             .replace("_x000D__x000A_", "\n")
             .replace("_x000A_", "\n")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace("&amp;", "&");
-        decoded
+            .replace("&amp;", "&")
     } else {
         raw.to_owned()
     };
@@ -213,11 +212,6 @@ fn validate_arguments_with_limit(
     }
     if command.contains('\0') {
         return Err(invalid("command must not contain NUL"));
-    }
-    if is_pure_sleep_command(command) {
-        return Err(invalid(
-            "pure sleep command rejected; use timeout_ms or event-driven polling instead",
-        ));
     }
     let timeout_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     if timeout_ms == 0 {

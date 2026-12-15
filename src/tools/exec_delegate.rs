@@ -530,6 +530,11 @@ impl AgentTools {
             operation = self.mutation.lock() => operation,
         };
         self.check_mutation()?;
+        if crate::shell::is_pure_sleep_command(&args.command) {
+            return Err(problem(
+                "pure sleep command rejected; use timeout_ms or event-driven polling instead",
+            ));
+        }
         let shell = args.shell.unwrap_or_else(Shell::platform_default);
         let shell_name = match shell {
             Shell::PowerShell => "powershell",
