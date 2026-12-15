@@ -289,6 +289,7 @@ impl Redactor {
                 regex,
                 replacement: VALUE_PLACEHOLDER,
                 keep_values: &[],
+                anchors: &[],
             });
         }
         let allow_paths = config
