@@ -130,6 +130,8 @@ gemlatch imagine --prompt "极简工业风室内设计效果图，冷白光与�
 
 | 文档 | 说明 |
 |---|---|
+| [docs/ai-agent-host-guide.md](docs/ai-agent-host-guide.md) | 面向 AI Agent 的服务端（Chrome 宿主机 / Broker）全参数、脚本、API 与日志排查手册 |
+| [docs/ai-agent-workstation-guide.md](docs/ai-agent-workstation-guide.md) | 面向 AI Agent 的开发机端（MCP 网关、16 工具 Schema、全 CLI 参数与退出码）操作手册 |
 | [docs/remote-broker-guide.md](docs/remote-broker-guide.md) | 远程 Chrome Broker 完整部署、`cloudflared` / `Caddy` 反代与开发机接入指南 |
 | [docs/remote-broker-design.md](docs/remote-broker-design.md) | Broker 架构设计、`/broker/v1/*` HTTP 协议契约与安全模型 |
 | [docs/resilience-improvement-plan.md](docs/resilience-improvement-plan.md) | 跨公网容错、停滞恢复机制与 ARM64 Ubuntu 二期迁移规划 |
