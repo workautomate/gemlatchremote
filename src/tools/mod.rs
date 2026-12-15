@@ -104,6 +104,11 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
                 "Read up to 8 targeted file fragments with 1-based inclusive line ranges. Default 96 KiB (configurable); truncation preserves complete lines and ends with BATCH_READ_TRUNCATION JSON listing every unread path, last_output_line and remaining_start_line/remaining_end_line for exact continuation.",
                 true,
             ),
+            definition::<BatchQueryArgs>(
+                "batch_query",
+                "Run 1-8 heterogeneous read-only ops (search, outline, read, snapshot, git_diff) in one MCP roundtrip with a shared output byte budget.",
+                true,
+            ),
             definition::<GitDiffArgs>(
                 "git_diff",
                 "Read a unified Git diff filtered by literal workspace-relative paths. staged defaults false; optional base_ref commit, context_lines default 3, max_bytes defaults to configured 96 KiB. Includes truncation file/hunk location and an untracked-file notice; no external diff/textconv.",
@@ -668,6 +673,9 @@ async fn dispatch_tool(
         "batch_read" => {
             text_output(core.bounded_text(core.batch_read_inner(arguments(args)?, &cancel)))
         }
+        "batch_query" => text_output(
+            core.bounded_text(core.batch_query_inner(arguments(args)?, cancel).await),
+        ),
         "read_image" => ToolOutput::blocks(core.read_image_inner(arguments(args)?, &cancel)),
         "git_diff" => text_output(core.git_diff_inner(arguments(args)?, cancel).await),
         "shell_exec" => ToolOutput::json(core.shell_exec(arguments(args)?, cancel).await),
