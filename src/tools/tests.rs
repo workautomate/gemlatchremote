@@ -201,7 +201,7 @@ mod mcp_tests {
         );
         assert_eq!(safe.supported_protocol_versions().len(), 2);
         let safe_defs = tool_definitions(false);
-        assert_eq!(safe_defs.len(), 8);
+        assert_eq!(safe_defs.len(), 12);
         assert_eq!(
             safe_defs
                 .iter()
@@ -216,6 +216,10 @@ mod mcp_tests {
                 "safe_patch",
                 "scoped_exec",
                 "rollback_last",
+                "job_submit",
+                "job_status",
+                "job_list",
+                "job_cancel",
             ]
         );
         assert!(safe.get_tool("shell_exec").is_none());
@@ -230,7 +234,7 @@ mod mcp_tests {
                 .contains("full mode")
         );
         let full_defs = tool_definitions(true);
-        assert_eq!(full_defs.len(), 9);
+        assert_eq!(full_defs.len(), 13);
         assert_eq!(
             full_defs
                 .iter()
@@ -246,6 +250,10 @@ mod mcp_tests {
                 "scoped_exec",
                 "shell_exec",
                 "rollback_last",
+                "job_submit",
+                "job_status",
+                "job_list",
+                "job_cancel",
             ]
         );
         assert!(full.get_tool("shell_exec").is_some());

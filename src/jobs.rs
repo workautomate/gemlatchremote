@@ -252,7 +252,10 @@ mod tests {
                 0,
             );
         });
-        let snap = mgr.wait_and_snapshot(&id, 5, 0, 0, false, 4000).await.unwrap();
+        let snap = mgr
+            .wait_and_snapshot(&id, 5, 0, 0, false, 4000)
+            .await
+            .unwrap();
         assert_eq!(snap["status"], "completed");
         assert_eq!(snap["stdout"], "hello world");
         assert_eq!(snap["next_stdout_offset"], 11);
