@@ -91,7 +91,8 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `--bind <IP:PORT>` | `127.0.0.1:3007` | 监听地址；配合 `cloudflared` / `Caddy` 反代时保持 `127.0.0.1:3007` 即可 |
+| `--bind <IP:PORT>` | `127.0.0.1:3007` | 监听地址；仅走本机 `cloudflared`/`Caddy` 时保持 `127.0.0.1:3007`，如需同时开放局域网直连可设为 `0.0.0.0:3007` 并配合 `--allow-cidrs` |
+| `--allow-cidrs <CIDRS>` | 空（不限） | 局域网直连来源网段白名单（逗号分隔，如 `192.168.0.0/16,10.0.0.0/8`，支持 `GEMLATCH_BROKER_ALLOW_CIDRS`）；本机回环 `127.0.0.1`/`::1` 始终放行以兼容同机反代，未命中网段的非回环直连返回 `403` |
 | `--cdp-port <PORT>` | `9222` | 本机 Chrome 回环 CDP 端口 |
 | `--token-file <PATH>` | `.runtime/broker.token` | 43 位 Bearer Token 文件路径（不存在时自动生成 `0600`） |
 | `--state-dir <DIR>` | `.runtime/broker` | 存放跨机冷却表 `cooldowns.json` 与临时附件目录（`0700`） |

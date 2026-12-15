@@ -435,7 +435,8 @@ impl AllowlistExecutor {
                 && (name.contains("TOKEN")
                     || name.contains("SECRET")
                     || name.contains("KEY")
-                    || name == "GEMLATCH_BROKER_URL")
+                    || name == "GEMLATCH_BROKER_URL"
+                    || name == "GEMLATCH_BROKER_FALLBACK_URL")
             {
                 command.env_remove(&key);
             }

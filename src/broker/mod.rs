@@ -9,17 +9,118 @@ pub mod client;
 pub mod protocol;
 pub mod server;
 
-use std::net::SocketAddr;
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
-pub use client::{BrokerClient, BrokerClientError, retry_backoff_with_jitter};
+pub use client::{
+    BrokerClient, BrokerClientError, resolve_reachable_broker_url, retry_backoff_with_jitter,
+};
 pub use protocol::*;
 pub use server::run_broker_server;
 
+/// IPv4 or IPv6 CIDR block (e.g. `192.168.0.0/16` or `10.0.0.1`) used to
+/// restrict non-loopback direct LAN connections to the broker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpCidr {
+    network: IpAddr,
+    prefix_len: u8,
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+impl IpCidr {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("empty CIDR entry".to_owned());
+        }
+        let (ip_str, prefix_opt) = match trimmed.split_once('/') {
+            Some((addr, prefix)) => (addr.trim(), Some(prefix.trim())),
+            None => (trimmed, None),
+        };
+        let ip: IpAddr = ip_str
+            .parse()
+            .map_err(|_| format!("invalid IP address in CIDR '{trimmed}'"))?;
+        let network = normalize_ip(ip);
+        let max_bits: u8 = match network {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        let prefix_len = match prefix_opt {
+            Some(p) => {
+                let parsed: u8 = p
+                    .parse()
+                    .map_err(|_| format!("invalid prefix length in CIDR '{trimmed}'"))?;
+                if parsed > max_bits {
+                    return Err(format!(
+                        "CIDR prefix length /{parsed} exceeds /{max_bits} in '{trimmed}'"
+                    ));
+                }
+                parsed
+            }
+            None => max_bits,
+        };
+        Ok(Self {
+            network,
+            prefix_len,
+        })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let candidate = normalize_ip(ip);
+        match (self.network, candidate) {
+            (IpAddr::V4(net), IpAddr::V4(addr)) => {
+                if self.prefix_len == 0 {
+                    return true;
+                }
+                let mask = !0u32 << (32 - self.prefix_len);
+                (u32::from(net) & mask) == (u32::from(addr) & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(addr)) => {
+                if self.prefix_len == 0 {
+                    return true;
+                }
+                let mask = !0u128 << (128 - self.prefix_len);
+                (u128::from(net) & mask) == (u128::from(addr) & mask)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for IpCidr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.network, self.prefix_len)
+    }
+}
+
+/// Parse one or more comma-separated IP/CIDR entries.
+pub fn parse_allow_cidrs(values: &[String]) -> Result<Vec<IpCidr>, String> {
+    let mut out = Vec::new();
+    for raw in values {
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            out.push(IpCidr::parse(trimmed)?);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug)]
 pub struct BrokerConfig {
-    /// Address the broker listens on (recommend binding to a Tailscale/WireGuard/LAN IP).
+    /// Address the broker listens on (default `127.0.0.1:3007`, or `0.0.0.0:3007` with `--allow-cidrs` for LAN + local tunnel).
     pub bind: SocketAddr,
+    /// Optional IP/CIDR allowlist restricting non-loopback direct TCP peers (loopback is always allowed).
+    pub allow_cidrs: Vec<IpCidr>,
     /// Loopback Chrome CDP port on the Chrome host.
     pub cdp_port: u16,
     /// Path to the 43-char URL-safe base64 256-bit Bearer token file (auto-created with 0600 if missing).

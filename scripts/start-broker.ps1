@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$BindAddr = '127.0.0.1:3007',
+    [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
     [string]$TokenFile = '',
     [string]$StateDir = '',
@@ -66,6 +67,9 @@ $brokerArgs = @(
     '--default-ttl-sec', $DefaultTtlSec.ToString()
 )
 
+if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
+    $brokerArgs += @('--allow-cidrs', $AllowCidrs)
+}
 if (-not [string]::IsNullOrWhiteSpace($SelectorsFile)) {
     $brokerArgs += @('--selectors', $SelectorsFile)
 }

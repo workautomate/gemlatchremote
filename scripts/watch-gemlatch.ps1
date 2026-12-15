@@ -15,6 +15,7 @@
 [CmdletBinding()]
 param(
     [string]$BindAddr = '127.0.0.1:3007',
+    [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
     [string]$TokenFile = '',
@@ -153,8 +154,14 @@ function Get-BrokerHealth {
         return $result
     }
     $headers = @{ Authorization = "Bearer $token" }
+    $probeAddr = $BindAddr
+    if ($probeAddr -match '^0\.0\.0\.0:(\d+)$') {
+        $probeAddr = "127.0.0.1:$($Matches[1])"
+    } elseif ($probeAddr -match '^\[::\]:(\d+)$') {
+        $probeAddr = "127.0.0.1:$($Matches[1])"
+    }
     try {
-        $h = Invoke-RestMethod -Uri "http://$BindAddr/broker/v1/health" -Headers $headers -TimeoutSec 3 -Proxy $null
+        $h = Invoke-RestMethod -Uri "http://$probeAddr/broker/v1/health" -Headers $headers -TimeoutSec 3 -Proxy $null
         if ($null -ne $h -and $h.ok) {
             $result.Reachable = $true
             $result.Ready = [bool]$h.cdp_reachable
@@ -176,6 +183,9 @@ function Start-BrokerChild {
         '--max-concurrency', $MaxConcurrency.ToString(),
         '--default-ttl-sec', $DefaultTtlSec.ToString()
     )
+    if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
+        $brokerArgs += @('--allow-cidrs', $AllowCidrs)
+    }
     if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
         $brokerArgs += @('--notify-webhook', $NotifyWebhook)
     }

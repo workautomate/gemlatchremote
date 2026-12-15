@@ -127,9 +127,12 @@ pub(super) enum Commands {
 
 #[derive(Args)]
 pub(super) struct BrokerArgs {
-    /// Listen address for the broker (default 127.0.0.1:3007 behind cloudflared or Caddy).
+    /// Listen address for the broker (default 127.0.0.1:3007; use 0.0.0.0:3007 with --allow-cidrs for LAN + local tunnel).
     #[arg(long, default_value = "127.0.0.1:3007")]
     pub(super) bind: SocketAddr,
+    /// Allowed client IP/CIDR blocks for non-loopback direct connections (e.g. 192.168.0.0/16,10.0.0.0/8; or GEMLATCH_BROKER_ALLOW_CIDRS env). Loopback is always allowed.
+    #[arg(long = "allow-cidrs", value_delimiter = ',')]
+    pub(super) allow_cidrs: Vec<String>,
     /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host.
     #[arg(long, default_value_t = 9222)]
     pub(super) cdp_port: u16,
@@ -221,6 +224,9 @@ pub(super) struct DoctorArgs {
     /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMLATCH_BROKER_FALLBACK_URL env).
+    #[arg(long)]
+    pub(super) broker_fallback_url: Option<String>,
     /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
@@ -322,6 +328,9 @@ pub(super) struct DelegateArgs {
     /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMLATCH_BROKER_FALLBACK_URL env).
+    #[arg(long)]
+    pub(super) broker_fallback_url: Option<String>,
     /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
@@ -407,6 +416,9 @@ pub(super) struct DelegateBatchArgs {
     /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMLATCH_BROKER_FALLBACK_URL env).
+    #[arg(long)]
+    pub(super) broker_fallback_url: Option<String>,
     /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,

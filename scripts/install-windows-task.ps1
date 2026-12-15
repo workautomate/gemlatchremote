@@ -12,6 +12,7 @@
 param(
     [string]$TaskName = 'GemLatchBrokerWatchdog',
     [string]$BindAddr = '127.0.0.1:3007',
+    [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
     [string]$GemlatchBin = '',
@@ -48,6 +49,9 @@ $psArgs = @(
     '-CdpPort', $CdpPort.ToString(),
     '-ProfileDir', ('"{0}"' -f $ProfileDir)
 )
+if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
+    $psArgs += @('-AllowCidrs', ('"{0}"' -f $AllowCidrs))
+}
 if (-not [string]::IsNullOrWhiteSpace($GemlatchBin)) {
     $psArgs += @('-GemlatchBin', ('"{0}"' -f $GemlatchBin))
 }

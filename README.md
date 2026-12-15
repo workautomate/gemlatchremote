@@ -65,8 +65,11 @@ cargo build --release --locked
 # 2) 前台试运行看门狗（统一守护 Chrome CDP + Broker + cloudflared）
 .\scripts\watch-gemlatch.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
 
+# 如需同时开放局域网直连（仅放行指定内网网段 + 本机 cloudflared）：
+.\scripts\watch-gemlatch.ps1 -BindAddr "0.0.0.0:3007" -AllowCidrs "192.168.0.0/16" -CloudflaredTunnelName "<你的Tunnel名>"
+
 # 3) 确认正常后，注册为 Windows 登录后自动运行的计划任务（无 3 天中止与电池限制）
-.\scripts\install-windows-task.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
+.\scripts\install-windows-task.ps1 -BindAddr "0.0.0.0:3007" -AllowCidrs "192.168.0.0/16" -CloudflaredTunnelName "<你的Tunnel名>"
 ```
 
 首次启动 `gemlatch broker` 会在 `.runtime/broker.token` 自动生成 43 位随机 Bearer Token。Linux 宿主机可使用 `./scripts/start-chrome.sh` 与 `./scripts/start-broker.sh`，反代配置（`cloudflared` / `Caddy`）详见 [远程 Broker 部署与使用指南](docs/remote-broker-guide.md)。
@@ -76,7 +79,8 @@ cargo build --release --locked
 在开发机保存 `~/.config/gemlatch/config.toml`（将宿主机生成的 Token 存为 `0600` 权限文件）：
 
 ```toml
-broker_url = "https://broker.example.com"
+broker_url = "http://192.168.1.100:3007"           # 局域网优先直连（延迟低、大附件更快）
+broker_fallback_url = "https://broker.example.com" # 离开局域网或主地址不可达时自动回落 Cloudflare
 broker_token_file = "~/.config/gemlatch/broker.token"
 client_id = "dev-laptop"
 ```

@@ -621,6 +621,51 @@ fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, BrokerClientError> {
     Ok(out)
 }
 
+/// Choose between a preferred primary broker URL (typically a fast LAN address)
+/// and an optional fallback URL (typically a public Cloudflare Tunnel / Caddy
+/// HTTPS endpoint). Probes the primary `/broker/v1/health` with a short timeout;
+/// falls back seamlessly when the primary is unreachable.
+pub async fn resolve_reachable_broker_url(
+    primary: Option<String>,
+    fallback: Option<String>,
+    token: Option<&str>,
+    probe_timeout: Duration,
+) -> Option<String> {
+    let primary = primary.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let fallback = fallback
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let Some(primary_url) = primary else {
+        return fallback;
+    };
+    let Some(fallback_url) = fallback else {
+        return Some(primary_url);
+    };
+    if primary_url == fallback_url {
+        return Some(primary_url);
+    }
+    let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Some(primary_url);
+    };
+    match BrokerClient::new(&primary_url, tok) {
+        Ok(client) => match client.health(probe_timeout).await {
+            Ok(_) => Some(primary_url),
+            Err(err) => {
+                eprintln!(
+                    "gemlatch: primary broker {primary_url} unreachable ({err}); falling back to {fallback_url}"
+                );
+                Some(fallback_url)
+            }
+        },
+        Err(err) => {
+            eprintln!(
+                "gemlatch: primary broker {primary_url} invalid ({err}); falling back to {fallback_url}"
+            );
+            Some(fallback_url)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

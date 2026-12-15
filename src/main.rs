@@ -43,6 +43,7 @@ struct UserConfig {
     ui_mode: Option<String>,
     web_model: Option<String>,
     broker_url: Option<String>,
+    broker_fallback_url: Option<String>,
     broker_token: Option<String>,
     broker_token_file: Option<std::path::PathBuf>,
     client_id: Option<String>,
@@ -126,6 +127,31 @@ fn resolve_broker_token(
         .or_else(|| cfg.broker_token_file.as_deref().and_then(read_token_file))
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+async fn resolve_effective_broker_url(
+    cli_url: Option<String>,
+    cli_fallback: Option<String>,
+    cfg: &UserConfig,
+    token: Option<&str>,
+) -> Option<String> {
+    let primary = cli_url
+        .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+        .or_else(|| cfg.broker_url.clone())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let fallback = cli_fallback
+        .or_else(|| std::env::var("GEMLATCH_BROKER_FALLBACK_URL").ok())
+        .or_else(|| cfg.broker_fallback_url.clone())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    gemlatch::broker::resolve_reachable_broker_url(
+        primary,
+        fallback,
+        token,
+        std::time::Duration::from_secs(2),
+    )
+    .await
 }
 
 async fn run(cli: Cli) -> AppResult<()> {
@@ -368,14 +394,15 @@ async fn main() {
                     worker_pid: (!args.detach).then(std::process::id),
                 }
             });
-            let broker_url = args
-                .broker_url
-                .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
-                .or_else(|| user_cfg.broker_url.clone())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
             let broker_token =
                 resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
+            let broker_url = resolve_effective_broker_url(
+                args.broker_url,
+                args.broker_fallback_url,
+                &user_cfg,
+                broker_token.as_deref(),
+            )
+            .await;
             let client_id = args
                 .client_id
                 .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
@@ -466,14 +493,15 @@ async fn main() {
             } else {
                 ui_mode
             };
-            let broker_url = args
-                .broker_url
-                .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
-                .or_else(|| user_cfg.broker_url.clone())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
             let broker_token =
                 resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
+            let broker_url = resolve_effective_broker_url(
+                args.broker_url,
+                args.broker_fallback_url,
+                &user_cfg,
+                broker_token.as_deref(),
+            )
+            .await;
             let client_id = args
                 .client_id
                 .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
@@ -513,14 +541,15 @@ async fn main() {
                 DoctorCliFormat::Json => DoctorFormat::Json,
             };
             let user_cfg = load_user_config();
-            let broker_url = args
-                .broker_url
-                .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
-                .or_else(|| user_cfg.broker_url.clone())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
             let broker_token =
                 resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
+            let broker_url = resolve_effective_broker_url(
+                args.broker_url,
+                args.broker_fallback_url,
+                &user_cfg,
+                broker_token.as_deref(),
+            )
+            .await;
             let code = Box::pin(run_doctor(DoctorOptions {
                 port: args.port,
                 cdp_port: args.cdp_port,
@@ -552,8 +581,23 @@ async fn main() {
             std::process::exit(code);
         }
         Some(Commands::Broker(args)) => {
+            let raw_cidrs = if !args.allow_cidrs.is_empty() {
+                args.allow_cidrs
+            } else if let Ok(env_val) = std::env::var("GEMLATCH_BROKER_ALLOW_CIDRS") {
+                vec![env_val]
+            } else {
+                Vec::new()
+            };
+            let allow_cidrs = match gemlatch::broker::parse_allow_cidrs(&raw_cidrs) {
+                Ok(cidrs) => cidrs,
+                Err(error) => {
+                    eprintln!("gemlatch broker: invalid --allow-cidrs: {error}");
+                    std::process::exit(1);
+                }
+            };
             let config = gemlatch::broker::BrokerConfig {
                 bind: args.bind,
+                allow_cidrs,
                 cdp_port: args.cdp_port,
                 token_file: args.token_file,
                 state_dir: args.state_dir,

@@ -126,7 +126,8 @@ pub(crate) async fn execute_configured(
             && (name.contains("TOKEN")
                 || name.contains("SECRET")
                 || name.contains("KEY")
-                || name == "GEMLATCH_BROKER_URL")
+                || name == "GEMLATCH_BROKER_URL"
+                || name == "GEMLATCH_BROKER_FALLBACK_URL")
         {
             invocation.env_remove(&key);
         }

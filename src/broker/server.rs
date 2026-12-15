@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,7 +43,7 @@ use crate::gemini_dom::{
     web_model_matches,
 };
 
-use super::BrokerConfig;
+use super::{BrokerConfig, IpCidr};
 use super::client::retry_backoff_with_jitter;
 use super::protocol::*;
 
@@ -417,9 +417,21 @@ pub async fn run_broker_server(
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
-        eprintln!(
-            "gemlatch broker WARNING: listening on non-loopback address {addr}. When exposing behind cloudflared or Caddy, prefer --bind 127.0.0.1:3007 so only the local reverse proxy can reach the broker."
-        );
+        if config.allow_cidrs.is_empty() {
+            eprintln!(
+                "gemlatch broker WARNING: listening on non-loopback address {addr} without --allow-cidrs. Prefer --bind 127.0.0.1:3007 behind cloudflared/Caddy, or restrict direct LAN peers with --allow-cidrs (e.g. 192.168.0.0/16)."
+            );
+        } else {
+            let allowed = config
+                .allow_cidrs
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!(
+                "gemlatch broker: listening on {addr} with LAN allowlist [loopback, {allowed}]"
+            );
+        }
     }
     if let Some(webhook) = config.notify_webhook.as_deref() {
         let trimmed = webhook.trim();
@@ -481,11 +493,36 @@ fn extract_client_ip(request: &Request) -> String {
     "unknown".to_owned()
 }
 
+fn peer_ip_allowed(allow_cidrs: &[IpCidr], peer_ip: IpAddr) -> bool {
+    if allow_cidrs.is_empty() {
+        return true;
+    }
+    let normalized = match peer_ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    if normalized.is_loopback() {
+        return true;
+    }
+    allow_cidrs.iter().any(|cidr| cidr.contains(normalized))
+}
+
 async fn require_bearer(
     State(state): State<Arc<BrokerState>>,
     request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    if !state.config.allow_cidrs.is_empty()
+        && let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
+        && !peer_ip_allowed(&state.config.allow_cidrs, peer.ip())
+    {
+        return Err(broker_err(
+            StatusCode::FORBIDDEN,
+            "ip_not_allowed",
+            format!("direct connection from {} is not allowed", peer.ip()),
+            None,
+        ));
+    }
     let client_ip = extract_client_ip(&request);
     if let Some(retry_after_sec) = state.check_auth_ban(&client_ip) {
         return Err(broker_err(
@@ -1447,6 +1484,7 @@ mod tests {
         let token_str = std::str::from_utf8(&token_bytes).unwrap().to_owned();
         let config = BrokerConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
+            allow_cidrs: Vec::new(),
             cdp_port: 1, // unreachable loopback port for unit tests
             token_file: token_file.to_path_buf(),
             state_dir: state_dir.to_path_buf(),
@@ -1725,6 +1763,67 @@ mod tests {
             err,
             BrokerClientError::HttpStatus { status: 503, .. }
         ));
+        server.abort();
+    }
+
+    #[test]
+    fn ip_cidr_parsing_and_peer_allowlist_matching() {
+        let cidrs =
+            crate::broker::parse_allow_cidrs(&["192.168.0.0/16, 10.20.30.40".into()]).unwrap();
+        assert_eq!(cidrs.len(), 2);
+        assert!(peer_ip_allowed(&cidrs, "127.0.0.1".parse().unwrap()));
+        assert!(peer_ip_allowed(&cidrs, "::1".parse().unwrap()));
+        assert!(peer_ip_allowed(&cidrs, "192.168.31.88".parse().unwrap()));
+        assert!(peer_ip_allowed(
+            &cidrs,
+            "::ffff:192.168.31.88".parse().unwrap()
+        ));
+        assert!(peer_ip_allowed(&cidrs, "10.20.30.40".parse().unwrap()));
+        assert!(!peer_ip_allowed(&cidrs, "10.20.30.41".parse().unwrap()));
+        assert!(!peer_ip_allowed(&cidrs, "203.0.113.5".parse().unwrap()));
+
+        assert!(crate::broker::IpCidr::parse("192.168.1.0/33").is_err());
+        assert!(crate::broker::IpCidr::parse("not-an-ip/24").is_err());
+    }
+
+    #[tokio::test]
+    async fn resolve_reachable_broker_url_falls_back_when_primary_unreachable() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let (app, token) = test_broker_router(dir.path(), &token_file);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let live_url = format!("http://{addr}");
+        let dead_url = "http://127.0.0.1:1".to_owned();
+
+        // Primary unreachable -> falls back to live fallback URL.
+        let resolved = crate::broker::resolve_reachable_broker_url(
+            Some(dead_url.clone()),
+            Some(live_url.clone()),
+            Some(&token),
+            Duration::from_millis(500),
+        )
+        .await;
+        assert_eq!(resolved.as_deref(), Some(live_url.as_str()));
+
+        // Primary reachable -> keeps primary URL.
+        let direct = crate::broker::resolve_reachable_broker_url(
+            Some(live_url.clone()),
+            Some(dead_url),
+            Some(&token),
+            Duration::from_millis(500),
+        )
+        .await;
+        assert_eq!(direct.as_deref(), Some(live_url.as_str()));
+
         server.abort();
     }
 }

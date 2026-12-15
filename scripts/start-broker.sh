@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:3007}"
+ALLOW_CIDRS="${ALLOW_CIDRS:-}"
 CDP_PORT="${CDP_PORT:-9222}"
 TOKEN_FILE="${TOKEN_FILE:-$REPO_ROOT/.runtime/broker.token}"
 STATE_DIR="${STATE_DIR:-$REPO_ROOT/.runtime/broker}"
@@ -40,6 +41,9 @@ CMD=(
   --default-ttl-sec "$DEFAULT_TTL_SEC"
 )
 
+if [[ -n "$ALLOW_CIDRS" ]]; then
+  CMD+=(--allow-cidrs "$ALLOW_CIDRS")
+fi
 if [[ -n "$SELECTORS_FILE" ]]; then
   CMD+=(--selectors "$SELECTORS_FILE")
 fi
