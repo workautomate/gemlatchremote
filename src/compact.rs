@@ -917,9 +917,13 @@ mod tests {
                 .contains("PATH")
         );
         assert!(
-            infer_exec_failure_hint(Some(1), "ModuleNotFoundError: No module named 'httpx'", None)
-                .unwrap()
-                .contains("Python")
+            infer_exec_failure_hint(
+                Some(1),
+                "ModuleNotFoundError: No module named 'httpx'",
+                None
+            )
+            .unwrap()
+            .contains("Python")
         );
         assert!(
             infer_exec_failure_hint(
