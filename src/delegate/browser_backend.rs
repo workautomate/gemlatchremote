@@ -105,20 +105,39 @@ impl BrowserBackend {
             Self::Remote {
                 client, session_id, ..
             } => {
-                let ProbeSessionResponse {
-                    probe,
-                    last_reply,
-                    blocked,
-                    ..
-                } = client
-                    .probe_session(session_id, include_reply, Duration::from_secs(10))
-                    .await
-                    .map_err(map_broker_error)?;
-                Ok(BackendProbe {
-                    probe,
-                    last_reply,
-                    blocked,
-                })
+                let mut last_err = None;
+                let backoffs = [Duration::from_millis(250), Duration::from_millis(500)];
+                for attempt in 0..=backoffs.len() {
+                    match client
+                        .probe_session(session_id, include_reply, Duration::from_secs(10))
+                        .await
+                    {
+                        Ok(ProbeSessionResponse {
+                            probe,
+                            last_reply,
+                            blocked,
+                            ..
+                        }) => {
+                            return Ok(BackendProbe {
+                                probe,
+                                last_reply,
+                                blocked,
+                            });
+                        }
+                        Err(err)
+                            if attempt < backoffs.len()
+                                && matches!(
+                                    err,
+                                    BrokerClientError::Io(_) | BrokerClientError::Timeout(_)
+                                ) =>
+                        {
+                            last_err = Some(err);
+                            tokio::time::sleep(backoffs[attempt]).await;
+                        }
+                        Err(err) => return Err(map_broker_error(err)),
+                    }
+                }
+                Err(map_broker_error(last_err.expect("retry loop captured error")))
             }
         }
     }

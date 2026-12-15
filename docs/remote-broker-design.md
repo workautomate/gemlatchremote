@@ -48,9 +48,9 @@
 ```
 
 ### 安全边界原则
-1. **代码不出开发机**：Chrome Broker 不接触任何开发机的源代码、Git 仓库或 `.mcp-trash` 快照，只接收最小触发信息（`@mention`、模型门禁、可选附件字节、非敏感触发指令）。
+1. **代码不出开发机**：Chrome Broker 不接触任何开发机的源代码、Git 仓库或 `.mcp-trash` 快照，只接收最小触发信息（`@mention`、模型门禁、可选附件字节、非敏感触发指令）。同时开发机 `shell_exec` / `exec` 子进程会自动剥离 `GEMLATCH_*TOKEN*`、`*SECRET*`、`*KEY*` 与 `GEMLATCH_BROKER_URL` 环境变量。
 2. **CDP 不出服务器**：`src/cdp.rs` 的 `validate_loopback_ws` 保持不动，CDP 仍严格锁死在 Chrome 服务器的 `127.0.0.1:9222`。
-3. **私网通信鉴权**：Broker 建议绑定在 Tailscale / WireGuard 内网 IP（端口默认 `3007`），请求头强制校验 `Authorization: Bearer <43-char-256bit-key>`（常量时间比对）。
+3. **HTTPS 反代与防爆破鉴权**：Broker 默认绑定 `127.0.0.1:3007`，由本机 **`cloudflared`** 或 **`Caddy`** 终结 TLS/HTTPS 并仅放行 `/broker/v1/*`。请求头强制校验 `Authorization: Bearer <43-char-256bit-key>`（常量时间比对），并按 `CF-Connecting-IP` / `X-Forwarded-For` / `ConnectInfo` 做 IP 级防爆破封禁（60s 内失败 10 次封禁 5 分钟返回 `429`）。开发机客户端原生支持 `https://`（零新增 Cargo 依赖，通过系统 `curl` + `0600` 临时 `-K` 配置文件传递 Token）。
 
 ---
 
@@ -82,9 +82,10 @@
 
 ## 4. 关键工程细节
 
-### 4.1 全局槽位互斥与防死锁（Lease TTL）
+### 4.1 全局槽位互斥、防断连泄漏与防死锁（Lease TTL）
 * Broker 内部维护 `tokio::sync::Semaphore(max_concurrency)`（默认 `1`，防止多个任务互相抢占 Chrome 前台焦点）与活跃会话表 `sessions`。
-* 每个会话携带 `ttl_sec`（默认 `600s`），开发机每次调用 `/probe` 会自动续期；若开发机断网或崩溃，后台 reaper 每 `10s` 扫描过期会话并自动释放槽位、关闭孤立标签页。
+* `handle_acquire_session` 使用 RAII `TabGuard` 托管新开标签页：即使客户端在 `setup_session_on_tab` 期间断连导致 Future 被 Axum 取消，也会在 `Drop` 时自动异步关闭孤立标签页（仅在成功入表或遇到 `ApprovalCard` 需人工审批时 disarm）。
+* 每个会话携带 `ttl_sec`（默认 `600s`），开发机每次调用 `/probe` 会自动续期（且开发机 `BrowserBackend::probe` 对瞬时网络/超时错误具备 250ms/500ms 两次退避重试）；若开发机断网或崩溃，后台 reaper 每 `10s` 扫描过期会话并自动释放槽位、关闭孤立标签页并清理 `notified_blocks` 去重记录。
 
 ### 4.2 跨机 `--attach` 附件中转
 1. 开发机本地先用现有 `resolve_attachments` 按本地 `AttachmentPolicy` 和 `Redactor` 完成安全校验（防穿越、防敏感文件、单文件 ≤ `20 MiB`）。

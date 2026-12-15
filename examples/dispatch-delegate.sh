@@ -27,6 +27,9 @@ STOP_ON_ERROR=0
 MENTION="${GEMLATCH_MENTION:-gemlatch}"
 UI_MODE="${GEMLATCH_UI_MODE:-}"
 WEB_MODEL="${GEMLATCH_WEB_MODEL:-}"
+BROKER_URL="${GEMLATCH_BROKER_URL:-}"
+BROKER_TOKEN_FILE="${GEMLATCH_BROKER_TOKEN_FILE:-}"
+CLIENT_ID="${GEMLATCH_CLIENT_ID:-}"
 GEMLATCH_BIN="${GEMLATCH_BIN:-}"
 TIMEOUT_SEC=600
 APPROVAL_TIMEOUT_SEC=180
@@ -65,6 +68,9 @@ while [[ $# -gt 0 ]]; do
     --mention) MENTION="$2"; shift 2 ;;
     --ui-mode) UI_MODE="$2"; shift 2 ;;
     --web-model) WEB_MODEL="$2"; shift 2 ;;
+    --broker-url) BROKER_URL="$2"; shift 2 ;;
+    --broker-token-file) BROKER_TOKEN_FILE="$2"; shift 2 ;;
+    --client-id) CLIENT_ID="$2"; shift 2 ;;
     --gemlatch-bin) GEMLATCH_BIN="$2"; shift 2 ;;
     --timeout-sec) TIMEOUT_SEC="$2"; shift 2 ;;
     --approval-timeout-sec) APPROVAL_TIMEOUT_SEC="$2"; shift 2 ;;
@@ -257,6 +263,15 @@ PY
   if [[ -n "$WEB_MODEL" ]]; then
     CMD+=(--web-model "$WEB_MODEL")
   fi
+  if [[ -n "$BROKER_URL" ]]; then
+    CMD+=(--broker-url "$BROKER_URL")
+  fi
+  if [[ -n "$BROKER_TOKEN_FILE" ]]; then
+    CMD+=(--broker-token-file "$BROKER_TOKEN_FILE")
+  fi
+  if [[ -n "$CLIENT_ID" ]]; then
+    CMD+=(--client-id "$CLIENT_ID")
+  fi
   if [[ "$STOP_ON_ERROR" -eq 1 ]]; then
     CMD+=(--stop-on-error)
   fi
@@ -346,6 +361,15 @@ PY
   fi
   if [[ -n "$WEB_MODEL" ]]; then
     CMD+=(--web-model "$WEB_MODEL")
+  fi
+  if [[ -n "$BROKER_URL" ]]; then
+    CMD+=(--broker-url "$BROKER_URL")
+  fi
+  if [[ -n "$BROKER_TOKEN_FILE" ]]; then
+    CMD+=(--broker-token-file "$BROKER_TOKEN_FILE")
+  fi
+  if [[ -n "$CLIENT_ID" ]]; then
+    CMD+=(--client-id "$CLIENT_ID")
   fi
   if [[ "$FORCE" -eq 1 ]]; then
     CMD+=(--force)

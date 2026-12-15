@@ -1,17 +1,21 @@
-//! Pure-Rust HTTP/1.1 client for talking to a remote `gemlatch broker` over
-//! a private network (Tailscale / WireGuard / LAN) with Bearer token auth.
+//! Pure-Rust HTTP/1.1 client (plus zero-crate `curl` TLS transport for `https://`)
+//! for talking to a remote `gemlatch broker` (e.g. behind `cloudflared` or `Caddy`,
+//! or over a private Tailscale / WireGuard / LAN link) with Bearer token auth.
 //!
 //! Deliberately separate from `crate::local_http` so the loopback-only invariant
 //! for local gateway control & local Chrome CDP remains untouched.
 
-use std::io;
+use std::io::{self, Write};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tempfile::NamedTempFile;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 
 use super::protocol::*;
 
@@ -20,7 +24,7 @@ const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum BrokerClientError {
-    #[error("invalid broker url '{0}': expected host:port or http://host:port")]
+    #[error("invalid broker url '{0}': expected host:port, http://host[:port], or https://host[:port]")]
     InvalidUrl(String),
     #[error("broker I/O error: {0}")]
     Io(#[from] io::Error),
@@ -36,6 +40,7 @@ pub enum BrokerClientError {
 
 #[derive(Clone, Debug)]
 pub struct BrokerClient {
+    use_tls: bool,
     host: String,
     port: u16,
     base_path: String,
@@ -43,21 +48,31 @@ pub struct BrokerClient {
 }
 
 impl BrokerClient {
-    /// Parse a broker endpoint such as `broker.internal:3007` or `http://broker.internal:3007`.
+    /// Parse a broker endpoint such as `https://broker.example.com`, `http://broker.internal:3007`,
+    /// or `broker.internal:3007`.
     pub fn new(raw_url: &str, token: impl Into<String>) -> Result<Self, BrokerClientError> {
         let trimmed = raw_url.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(BrokerClientError::InvalidUrl(raw_url.to_owned()));
         }
-        let without_scheme = if let Some(rest) = trimmed.strip_prefix("http://") {
-            rest
-        } else if trimmed.starts_with("https://") {
-            return Err(BrokerClientError::InvalidUrl(format!(
-                "{raw_url} (use http:// over Tailscale/WireGuard or terminate TLS locally)"
-            )));
-        } else {
-            trimmed
-        };
+        let token_str = token.into();
+        if token_str.chars().any(|c| c.is_control()) {
+            return Err(BrokerClientError::Protocol(
+                "broker token must not contain control characters".into(),
+            ));
+        }
+
+        let (use_tls, default_port, without_scheme) =
+            if let Some(rest) = trimmed.strip_prefix("https://") {
+                (true, Some(443), rest)
+            } else if let Some(rest) = trimmed.strip_prefix("http://") {
+                (false, Some(80), rest)
+            } else if trimmed.contains("://") {
+                return Err(BrokerClientError::InvalidUrl(raw_url.to_owned()));
+            } else {
+                (false, None, trimmed)
+            };
+
         let (authority, base_path) = match without_scheme.find('/') {
             Some(idx) => (&without_scheme[..idx], without_scheme[idx..].to_owned()),
             None => (without_scheme, String::new()),
@@ -65,13 +80,14 @@ impl BrokerClient {
         if authority.contains('@') {
             return Err(BrokerClientError::InvalidUrl(raw_url.to_owned()));
         }
-        let (host, port) = parse_host_port(authority)
+        let (host, port) = parse_host_port(authority, default_port)
             .ok_or_else(|| BrokerClientError::InvalidUrl(raw_url.to_owned()))?;
         Ok(Self {
+            use_tls,
             host,
             port,
             base_path,
-            token: token.into(),
+            token: token_str,
         })
     }
 
@@ -115,6 +131,7 @@ impl BrokerClient {
         include_reply: bool,
         timeout: Duration,
     ) -> Result<ProbeSessionResponse, BrokerClientError> {
+        validate_session_id(session_id)?;
         let path = format!(
             "/broker/v1/sessions/{session_id}/probe?include_reply={}",
             if include_reply { "true" } else { "false" }
@@ -129,6 +146,7 @@ impl BrokerClient {
         text: &str,
         timeout: Duration,
     ) -> Result<NudgeSessionResponse, BrokerClientError> {
+        validate_session_id(session_id)?;
         let path = format!("/broker/v1/sessions/{session_id}/nudge");
         self.request_json(
             "POST",
@@ -147,6 +165,7 @@ impl BrokerClient {
         close_tab: bool,
         timeout: Duration,
     ) -> Result<ReleaseSessionResponse, BrokerClientError> {
+        validate_session_id(session_id)?;
         let path = format!(
             "/broker/v1/sessions/{session_id}?close_tab={}",
             if close_tab { "true" } else { "false" }
@@ -186,6 +205,15 @@ impl BrokerClient {
         body: Option<&str>,
         timeout: Duration,
     ) -> Result<(u16, String), BrokerClientError> {
+        if path.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(BrokerClientError::Protocol(
+                "broker request path contains invalid characters".into(),
+            ));
+        }
+        if self.use_tls {
+            return self.request_raw_https(method, path, body, timeout).await;
+        }
+
         let timeout_ms = timeout.as_millis() as u64;
         let host = self.host.clone();
         let port = self.port;
@@ -225,23 +253,163 @@ impl BrokerClient {
             .await
             .map_err(|_| BrokerClientError::Timeout(timeout_ms))?
     }
+
+    async fn request_raw_https(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        timeout: Duration,
+    ) -> Result<(u16, String), BrokerClientError> {
+        let timeout_ms = timeout.as_millis() as u64;
+        let authority = match (self.host.contains(':'), self.port == 443) {
+            (true, true) => format!("[{}]", self.host),
+            (true, false) => format!("[{}]:{}", self.host, self.port),
+            (false, true) => self.host.clone(),
+            (false, false) => format!("{}:{}", self.host, self.port),
+        };
+        let url = format!("https://{authority}{path}");
+
+        // Pass the Bearer token via an ephemeral 0600 curl config file (`-K`) so it
+        // never appears in process command-line arguments (`ps`).
+        let mut cfg_file = NamedTempFile::new()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = cfg_file
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        let escaped_token = self.token.replace('\\', "\\\\").replace('"', "\\\"");
+        writeln!(cfg_file, "header = \"Authorization: Bearer {escaped_token}\"")?;
+        cfg_file.flush()?;
+
+        let max_time_sec = timeout.as_secs().max(1);
+        let connect_timeout_sec = max_time_sec.clamp(1, 15);
+        let mut cmd = Command::new("curl");
+        cmd.arg("-sS")
+            .arg("-X")
+            .arg(method)
+            .arg("-K")
+            .arg(cfg_file.path())
+            .arg("-H")
+            .arg("Accept: application/json")
+            .arg("-w")
+            .arg("\n%{http_code}")
+            .arg("--max-time")
+            .arg(max_time_sec.to_string())
+            .arg("--connect-timeout")
+            .arg(connect_timeout_sec.to_string());
+        if body.is_some() {
+            cmd.arg("-H")
+                .arg("Content-Type: application/json")
+                .arg("--data-binary")
+                .arg("@-");
+            cmd.stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
+        cmd.arg("--")
+            .arg(&url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|e| {
+            BrokerClientError::Io(io::Error::new(
+                e.kind(),
+                format!("failed to launch system 'curl' for HTTPS broker request: {e}"),
+            ))
+        })?;
+
+        if let Some(payload) = body
+            && let Some(mut stdin) = child.stdin.take()
+        {
+            stdin.write_all(payload.as_bytes()).await?;
+            stdin.shutdown().await?;
+        }
+
+        let output = tokio::time::timeout(
+            timeout.saturating_add(Duration::from_secs(2)),
+            child.wait_with_output(),
+        )
+        .await
+        .map_err(|_| BrokerClientError::Timeout(timeout_ms))??;
+
+        drop(cfg_file);
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            if output.status.code() == Some(28) {
+                return Err(BrokerClientError::Timeout(timeout_ms));
+            }
+            return Err(BrokerClientError::Io(io::Error::other(format!(
+                "curl HTTPS request failed (exit {:?}): {stderr}",
+                output.status.code()
+            ))));
+        }
+
+        if output.stdout.len() > MAX_RESPONSE_BODY + 16 {
+            return Err(BrokerClientError::Protocol("response exceeds 16 MiB".into()));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let Some((resp_body, code_str)) = stdout.rsplit_once('\n') else {
+            return Err(BrokerClientError::Protocol(
+                "missing HTTP status trailer from curl".into(),
+            ));
+        };
+        let status = code_str
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| BrokerClientError::Protocol(format!("invalid HTTP status '{code_str}'")))?;
+        if status == 0 {
+            return Err(BrokerClientError::Protocol(
+                "curl returned HTTP status 000 (connection failed)".into(),
+            ));
+        }
+        Ok((status, resp_body.to_owned()))
+    }
 }
 
-fn parse_host_port(authority: &str) -> Option<(String, u16)> {
+fn validate_session_id(session_id: &str) -> Result<(), BrokerClientError> {
+    if session_id.is_empty()
+        || session_id
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#'))
+    {
+        return Err(BrokerClientError::Protocol(format!(
+            "invalid broker session_id '{session_id}'"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_host_port(authority: &str, default_port: Option<u16>) -> Option<(String, u16)> {
+    if authority.is_empty() {
+        return None;
+    }
     if let Some(rest) = authority.strip_prefix('[') {
         let end = rest.find(']')?;
         let host = &rest[..end];
+        if host.is_empty() {
+            return None;
+        }
         let after = &rest[end + 1..];
+        if after.is_empty() {
+            return Some((host.to_owned(), default_port?));
+        }
         let port_str = after.strip_prefix(':')?;
         let port = port_str.parse::<u16>().ok()?;
         return Some((host.to_owned(), port));
     }
-    let (host, port_str) = authority.rsplit_once(':')?;
-    if host.is_empty() {
-        return None;
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if host.is_empty() {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((host.to_owned(), port));
     }
-    let port = port_str.parse::<u16>().ok()?;
-    Some((host.to_owned(), port))
+    Some((authority.to_owned(), default_port?))
 }
 
 async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), BrokerClientError> {
@@ -289,11 +457,16 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
     let mut body = buf.split_off(header_end + 4);
     if is_chunked {
         loop {
-            if body.windows(5).any(|w| w == b"0\r\n\r\n") {
+            if chunked_body_complete(&body)? {
                 break;
             }
             let n = stream.read(&mut tmp).await?;
             if n == 0 {
+                if !chunked_body_complete(&body)? {
+                    return Err(BrokerClientError::Protocol(
+                        "truncated chunked HTTP response body".into(),
+                    ));
+                }
                 break;
             }
             body.extend_from_slice(&tmp[..n]);
@@ -342,6 +515,40 @@ async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), Bro
     Ok((status, String::from_utf8_lossy(&body).into_owned()))
 }
 
+fn chunked_body_complete(raw: &[u8]) -> Result<bool, BrokerClientError> {
+    let mut pos = 0;
+    loop {
+        let Some(crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return Ok(false);
+        };
+        let size_line = std::str::from_utf8(&raw[pos..pos + crlf])
+            .map_err(|_| BrokerClientError::Protocol("invalid chunk size UTF-8".into()))?;
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex, 16)
+            .map_err(|_| BrokerClientError::Protocol(format!("invalid chunk size '{hex}'")))?;
+        pos += crlf + 2;
+        if size == 0 {
+            let rest = &raw[pos..];
+            if rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        let Some(next_pos) = pos.checked_add(size).and_then(|p| p.checked_add(2)) else {
+            return Err(BrokerClientError::Protocol("chunk size overflow".into()));
+        };
+        if next_pos > raw.len() {
+            return Ok(false);
+        }
+        if &raw[pos + size..next_pos] != b"\r\n" {
+            return Err(BrokerClientError::Protocol(
+                "missing CRLF after chunk payload".into(),
+            ));
+        }
+        pos = next_pos;
+    }
+}
+
 fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, BrokerClientError> {
     let mut out = Vec::new();
     let mut pos = 0;
@@ -368,4 +575,47 @@ fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, BrokerClientError> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_chunked_does_not_truncate_on_embedded_zero_crlf_crlf() {
+        let payload = b"{\"text\":\"prefix 0\r\n\r\n suffix\"}";
+        let mut wire = format!("{:x}\r\n", payload.len()).into_bytes();
+        wire.extend_from_slice(payload);
+        wire.extend_from_slice(b"\r\n");
+
+        // Partial stream containing `0\r\n\r\n` inside chunk data must NOT be treated as complete.
+        assert!(!chunked_body_complete(&wire).unwrap());
+
+        wire.extend_from_slice(b"0\r\n\r\n");
+        assert!(chunked_body_complete(&wire).unwrap());
+        assert_eq!(decode_chunked(&wire).unwrap(), payload);
+    }
+
+    #[test]
+    fn https_url_parsing_and_header_injection_guards() {
+        let c1 = BrokerClient::new("https://broker.example.com", "tok").unwrap();
+        assert!(c1.use_tls);
+        assert_eq!(c1.host, "broker.example.com");
+        assert_eq!(c1.port, 443);
+
+        let c2 = BrokerClient::new("https://broker.example.com:8443/prefix/", "tok").unwrap();
+        assert!(c2.use_tls);
+        assert_eq!(c2.port, 8443);
+        assert_eq!(c2.base_path, "/prefix");
+
+        let c3 = BrokerClient::new("http://127.0.0.1", "tok").unwrap();
+        assert!(!c3.use_tls);
+        assert_eq!(c3.port, 80);
+
+        assert!(BrokerClient::new("ftp://broker.example.com:3007", "tok").is_err());
+        assert!(BrokerClient::new("http://broker.example.com:3007", "tok\r\nX-Injected: 1").is_err());
+        assert!(validate_session_id("brk_abc123").is_ok());
+        assert!(validate_session_id("brk_abc\r\n").is_err());
+        assert!(validate_session_id("../evil").is_err());
+    }
 }

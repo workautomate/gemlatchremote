@@ -93,12 +93,12 @@ impl WorkspaceManager {
     pub(super) fn current_tools(&self) -> Arc<AgentTools> {
         self.current
             .read()
-            .expect("workspace RwLock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
     pub(super) fn replace_tools(&self, tools: AgentTools) {
-        let mut slot = self.current.write().expect("workspace RwLock poisoned");
+        let mut slot = self.current.write().unwrap_or_else(|e| e.into_inner());
         slot.retire();
         *slot = Arc::new(tools);
     }
@@ -212,7 +212,7 @@ impl WorkspaceManager {
             // the current root protected while releasing the temporary claim.
             self.workspace_lock
                 .lock()
-                .expect("workspace lock mutex")
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|root, _| root == current.root());
             (
                 StatusCode::BAD_REQUEST,
@@ -225,7 +225,7 @@ impl WorkspaceManager {
         self.replace_tools(next_tools);
         self.workspace_lock
             .lock()
-            .expect("workspace lock mutex")
+            .unwrap_or_else(|e| e.into_inner())
             .retain(|root, _| root == self.current_tools().root());
         let fs_mode = if self.unrestricted_fs {
             "unrestricted"

@@ -127,7 +127,7 @@ pub(super) enum Commands {
 
 #[derive(Args)]
 pub(super) struct BrokerArgs {
-    /// Listen address for the broker (recommend a Tailscale/WireGuard/LAN IP).
+    /// Listen address for the broker (default 127.0.0.1:3007 behind cloudflared or Caddy).
     #[arg(long, default_value = "127.0.0.1:3007")]
     pub(super) bind: SocketAddr,
     /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host.
@@ -178,6 +178,12 @@ pub(super) struct InstallRuleArgs {
     pub(super) ui_mode: Option<String>,
     #[arg(long)]
     pub(super) web_model: Option<String>,
+    /// Optional remote Chrome Broker URL embedded in generated dispatch commands.
+    #[arg(long)]
+    pub(super) broker_url: Option<String>,
+    /// Optional remote Chrome Broker Bearer token file path embedded in generated dispatch commands.
+    #[arg(long)]
+    pub(super) broker_token_file: Option<PathBuf>,
     /// Override the destination file.
     #[arg(long)]
     pub(super) output: Option<PathBuf>,

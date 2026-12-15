@@ -429,6 +429,38 @@ pub(crate) async fn send_follow_up(
     send_prompt_with_attempts(cdp, selectors, None, text, 1).await
 }
 
+async fn prepare_interactive_focus(cdp: &CdpClient) -> Result<(), DomError> {
+    // Emulate page focus so unfocused, minimized, or Xvfb Chrome tabs still accept input & clicks.
+    let _ = cdp.set_focus_emulation(true).await;
+    cdp.bring_to_front().await?;
+    Ok(())
+}
+
+async fn insert_text_chunks(cdp: &CdpClient, text: &str) -> Result<(), DomError> {
+    // Insert prompt text in UTF-8-safe chunks via CDP Input.insertText so Quill/Angular updates.
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = (start + 2048).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        cdp.insert_text(&text[start..end]).await?;
+        start = end;
+    }
+    Ok(())
+}
+
+fn expected_min_input_chars(text: &str) -> usize {
+    let trimmed = text.trim().chars().count();
+    if trimmed == 0 {
+        0
+    } else if trimmed < 10 {
+        1
+    } else {
+        (trimmed * 85) / 100
+    }
+}
+
 async fn send_prompt_with_attempts(
     cdp: &CdpClient,
     selectors: &DomSelectors,
@@ -437,7 +469,7 @@ async fn send_prompt_with_attempts(
     attempts: usize,
 ) -> Result<(), DomError> {
     probe_unblocked_page(cdp, selectors).await?;
-    cdp.bring_to_front().await?;
+    prepare_interactive_focus(cdp).await?;
     focus_input(cdp, selectors).await?;
 
     if let Some(app_name) = mention.filter(|m| !m.trim().is_empty()) {
@@ -463,17 +495,26 @@ async fn send_prompt_with_attempts(
         cdp.insert_text(" ").await?;
     }
 
-    // Insert prompt text in UTF-8-safe chunks via CDP Input.insertText so Quill/Angular updates.
-    let mut start = 0;
-    while start < text.len() {
-        let mut end = (start + 2048).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        cdp.insert_text(&text[start..end]).await?;
-        start = end;
-    }
+    insert_text_chunks(cdp, text).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let min_chars = expected_min_input_chars(text);
+    if min_chars > 0
+        && let Some(mut observed) = read_input_text_len(cdp, selectors).await?
+    {
+        if observed == 0 {
+            prepare_interactive_focus(cdp).await?;
+            focus_input(cdp, selectors).await?;
+            insert_text_chunks(cdp, text).await?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            observed = read_input_text_len(cdp, selectors)
+                .await?
+                .unwrap_or(min_chars);
+        }
+        if observed < min_chars {
+            return Err(DomError::SendFailed);
+        }
+    }
 
     for attempt in 0..attempts {
         probe_unblocked_page(cdp, selectors).await?;
@@ -564,6 +605,29 @@ async fn click_send_button(cdp: &CdpClient, selectors: &DomSelectors) -> Result<
         .await?
         .as_bool()
         .ok_or_else(|| CdpError::Protocol("invalid send button response".into()).into())
+}
+
+async fn read_input_text_len(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+) -> Result<Option<usize>, DomError> {
+    let sel_json = serde_json::to_string(&selectors.input).unwrap_or_else(|_| "[]".into());
+    let script = format!(
+        r#"(() => {{
+            {VISIBILITY_HELPER}
+            for (const q of {sel_json}) {{
+                for (const el of document.querySelectorAll(q)) {{
+                    if (isVis(el)) return Array.from((el.innerText || '').trim()).length;
+                }}
+            }}
+            return null;
+        }})()"#
+    );
+    Ok(cdp
+        .eval_json(&script)
+        .await?
+        .as_u64()
+        .map(|len| len as usize))
 }
 
 async fn input_is_empty(cdp: &CdpClient, selectors: &DomSelectors) -> Result<bool, DomError> {
@@ -671,12 +735,16 @@ async fn locate_model_picker_point(
 
 const DISABLED_OPTION_HELPER: &str = r#"const isDisabledOption = (el) => {
     if (!el) return true;
+    const testId = (el.getAttribute && el.getAttribute('data-test-id') || '').toLowerCase();
+    if (testId.includes('upsell')) return true;
     if (el.disabled === true || el.hasAttribute('disabled')) return true;
     if (el.getAttribute('aria-disabled') === 'true') return true;
     if (el.classList && (el.classList.contains('mat-mdc-menu-item-disabled') || el.classList.contains('disabled'))) return true;
     if (el.closest && el.closest('[hidden], [aria-hidden="true"], [inert]')) return true;
     const inner = el.querySelector ? el.querySelector('button, [role="menuitemradio"], [role="menuitem"]') : null;
     if (inner) {
+        const innerTestId = (inner.getAttribute && inner.getAttribute('data-test-id') || '').toLowerCase();
+        if (innerTestId.includes('upsell')) return true;
         if (inner.disabled === true || inner.hasAttribute('disabled')) return true;
         if (inner.getAttribute('aria-disabled') === 'true') return true;
         if (inner.classList && (inner.classList.contains('mat-mdc-menu-item-disabled') || inner.classList.contains('disabled'))) return true;
@@ -750,7 +818,7 @@ pub async fn ensure_ui_mode(
     if ui_mode_matches(initial.ui_mode.as_deref(), expected_mode) {
         return Ok(initial.ui_mode.unwrap_or_else(|| expected_mode.to_owned()));
     }
-    cdp.bring_to_front().await?;
+    prepare_interactive_focus(cdp).await?;
     for attempt in 0..2 {
         let dom_click = attempt == 1;
         if let Some((x, y)) =
@@ -971,7 +1039,7 @@ pub async fn ensure_web_model_candidates(
     if web_model_matches(initial.web_model.as_deref(), first) {
         return Ok(initial.web_model.unwrap_or_else(|| first.clone()));
     }
-    cdp.bring_to_front().await?;
+    prepare_interactive_focus(cdp).await?;
     let option_states = open_model_picker_options(cdp, selectors).await?;
     let last_available: Vec<String> = option_states.iter().map(|o| o.label.clone()).collect();
     let matching_candidates = pick_selectable_candidates(candidates, &option_states);
@@ -1215,7 +1283,7 @@ pub async fn attach_files(
     }
 
     probe_unblocked_page(cdp, selectors).await?;
-    cdp.bring_to_front().await?;
+    prepare_interactive_focus(cdp).await?;
     let baseline_preview_count = probe_attachment_status(cdp, selectors).await?.preview_count;
 
     let _ = cdp
@@ -1502,5 +1570,21 @@ attachment_preview = [".my-preview"]
             pick_selectable_candidates(&candidates, &options),
             vec!["Neon", "Hydrogen"]
         );
+    }
+
+    #[test]
+    fn expected_min_input_chars_scales_cleanly() {
+        assert_eq!(expected_min_input_chars(""), 0);
+        assert_eq!(expected_min_input_chars("   \n\t "), 0);
+        assert_eq!(expected_min_input_chars("hi"), 1);
+        assert_eq!(expected_min_input_chars("123456789"), 1);
+        assert_eq!(expected_min_input_chars("0123456789"), 8);
+        assert_eq!(expected_min_input_chars(&"你".repeat(100)), 85);
+    }
+
+    #[test]
+    fn disabled_option_helper_filters_upsell_test_ids() {
+        assert!(DISABLED_OPTION_HELPER.contains("data-test-id"));
+        assert!(DISABLED_OPTION_HELPER.contains("upsell"));
     }
 }

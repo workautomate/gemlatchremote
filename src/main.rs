@@ -35,6 +35,93 @@ type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const KEY_LENGTH: usize = 43;
 const MAX_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Optional workstation defaults loaded from `~/.config/gemlatch/config.toml`
+/// (precedence: CLI flags > environment variables > config.toml).
+#[derive(Default, serde::Deserialize)]
+struct UserConfig {
+    mention: Option<String>,
+    ui_mode: Option<String>,
+    web_model: Option<String>,
+    broker_url: Option<String>,
+    broker_token: Option<String>,
+    broker_token_file: Option<std::path::PathBuf>,
+    client_id: Option<String>,
+}
+
+fn user_home_dir() -> Option<std::path::PathBuf> {
+    let vars = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+    vars.into_iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+fn expand_tilde(path: &std::path::Path) -> std::path::PathBuf {
+    if let Some(raw) = path.to_str()
+        && let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
+        && let Some(home) = user_home_dir()
+    {
+        return home.join(rest);
+    }
+    path.to_path_buf()
+}
+
+fn load_user_config() -> UserConfig {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home_dir().map(|h| h.join(".config")));
+    let Some(path) = base.map(|b| b.join("gemlatch").join("config.toml")) else {
+        return UserConfig::default();
+    };
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return UserConfig::default(),
+        Err(err) => {
+            eprintln!("gemlatch: warning: failed to read {}: {err}", path.display());
+            return UserConfig::default();
+        }
+    };
+    match toml::from_str::<UserConfig>(&raw) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("gemlatch: warning: failed to parse {}: {err}", path.display());
+            UserConfig::default()
+        }
+    }
+}
+
+fn read_token_file(path: &std::path::Path) -> Option<String> {
+    let resolved = expand_tilde(path);
+    std::fs::read_to_string(resolved)
+        .ok()
+        .map(|raw| raw.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_broker_token(
+    cli_token: Option<String>,
+    cli_token_file: Option<std::path::PathBuf>,
+    cfg: &UserConfig,
+) -> Option<String> {
+    cli_token
+        .or_else(|| cli_token_file.as_deref().and_then(read_token_file))
+        .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
+        .or_else(|| {
+            std::env::var_os("GEMLATCH_BROKER_TOKEN_FILE")
+                .filter(|v| !v.is_empty())
+                .and_then(|p| read_token_file(std::path::Path::new(&p)))
+        })
+        .or_else(|| cfg.broker_token.clone())
+        .or_else(|| cfg.broker_token_file.as_deref().and_then(read_token_file))
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
 async fn run(cli: Cli) -> AppResult<()> {
     let root = match cli.root {
         Some(path) => {
@@ -221,18 +308,23 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
+            let user_cfg = load_user_config();
             let mention = args
                 .mention
-                .or_else(|| std::env::var("GEMLATCH_MENTION").ok());
+                .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
+                .or_else(|| user_cfg.mention.clone());
             let ui_mode = args
                 .ui_mode
                 .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
+                .or_else(|| user_cfg.ui_mode.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let web_model_candidates = if !args.web_models.is_empty() {
                 parse_web_model_candidates(&args.web_models)
             } else if let Ok(env_val) = std::env::var("GEMLATCH_WEB_MODEL") {
                 parse_web_model_candidates(&[env_val])
+            } else if let Some(cfg_val) = user_cfg.web_model.clone() {
+                parse_web_model_candidates(&[cfg_val])
             } else {
                 Vec::new()
             };
@@ -273,23 +365,15 @@ async fn main() {
             let broker_url = args
                 .broker_url
                 .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+                .or_else(|| user_cfg.broker_url.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
-            let broker_token = args
-                .broker_token
-                .or_else(|| {
-                    args.broker_token_file.as_deref().and_then(|path| {
-                        std::fs::read_to_string(path)
-                            .ok()
-                            .map(|raw| raw.trim().to_owned())
-                    })
-                })
-                .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
+            let broker_token =
+                resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
             let client_id = args
                 .client_id
                 .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let code = Box::pin(run_delegate(DelegateOptions {
@@ -346,18 +430,23 @@ async fn main() {
                 CliFormat::Json => OutputFormat::Json,
                 CliFormat::Markdown => OutputFormat::Markdown,
             };
+            let user_cfg = load_user_config();
             let mention = args
                 .mention
-                .or_else(|| std::env::var("GEMLATCH_MENTION").ok());
+                .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
+                .or_else(|| user_cfg.mention.clone());
             let ui_mode = args
                 .ui_mode
                 .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
+                .or_else(|| user_cfg.ui_mode.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let web_model_candidates = if !args.web_models.is_empty() {
                 parse_web_model_candidates(&args.web_models)
             } else if let Ok(env_val) = std::env::var("GEMLATCH_WEB_MODEL") {
                 parse_web_model_candidates(&[env_val])
+            } else if let Some(cfg_val) = user_cfg.web_model.clone() {
+                parse_web_model_candidates(&[cfg_val])
             } else {
                 Vec::new()
             };
@@ -374,23 +463,15 @@ async fn main() {
             let broker_url = args
                 .broker_url
                 .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+                .or_else(|| user_cfg.broker_url.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
-            let broker_token = args
-                .broker_token
-                .or_else(|| {
-                    args.broker_token_file.as_deref().and_then(|path| {
-                        std::fs::read_to_string(path)
-                            .ok()
-                            .map(|raw| raw.trim().to_owned())
-                    })
-                })
-                .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
+            let broker_token =
+                resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
             let client_id = args
                 .client_id
                 .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let code = Box::pin(run_delegate_batch(BatchCliOptions {
@@ -425,23 +506,15 @@ async fn main() {
                 DoctorCliFormat::Text => DoctorFormat::Text,
                 DoctorCliFormat::Json => DoctorFormat::Json,
             };
+            let user_cfg = load_user_config();
             let broker_url = args
                 .broker_url
                 .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+                .or_else(|| user_cfg.broker_url.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
-            let broker_token = args
-                .broker_token
-                .or_else(|| {
-                    args.broker_token_file.as_deref().and_then(|path| {
-                        std::fs::read_to_string(path)
-                            .ok()
-                            .map(|raw| raw.trim().to_owned())
-                    })
-                })
-                .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
+            let broker_token =
+                resolve_broker_token(args.broker_token, args.broker_token_file, &user_cfg);
             let code = Box::pin(run_doctor(DoctorOptions {
                 port: args.port,
                 cdp_port: args.cdp_port,
@@ -464,6 +537,8 @@ async fn main() {
                 dispatch_script: args.dispatch_script,
                 ui_mode: args.ui_mode,
                 web_model: args.web_model,
+                broker_url: args.broker_url,
+                broker_token_file: args.broker_token_file,
                 output: args.output,
                 dry_run: args.dry_run,
                 force: args.force,

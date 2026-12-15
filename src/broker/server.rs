@@ -9,12 +9,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{StatusCode, header::AUTHORIZATION};
 use axum::middleware::{self, Next};
 use axum::response::Response;
@@ -27,8 +29,9 @@ use base64::{
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use tempfile::NamedTempFile;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -47,6 +50,10 @@ const GEMINI_APP_URL: &str = "https://gemini.google.com/app";
 const REAPER_INTERVAL_SEC: u64 = 10;
 const MAX_TRIGGER_BYTES: usize = 64 * 1024;
 const MAX_ATTACHMENTS_PER_SESSION: usize = 16;
+const AUTH_FAIL_WINDOW_SEC: u64 = 60;
+const AUTH_FAIL_THRESHOLD: u32 = 10;
+const AUTH_BAN_DURATION_SEC: u64 = 300;
+const MAX_AUTH_TRACKER_ENTRIES: usize = 4096;
 
 struct QueueWaitGuard {
     counter: Arc<AtomicUsize>,
@@ -63,6 +70,48 @@ impl Drop for QueueWaitGuard {
     fn drop(&mut self) {
         self.counter.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// RAII guard for a newly opened Chrome tab during `handle_acquire_session`.
+/// Ensures the tab is closed if setup fails OR if the HTTP client disconnects
+/// mid-request and Axum cancels the handler Future.
+struct TabGuard {
+    cdp_port: u16,
+    target_id: String,
+    armed: bool,
+}
+
+impl TabGuard {
+    fn new(cdp_port: u16, target_id: String, armed: bool) -> Self {
+        Self {
+            cdp_port,
+            target_id,
+            armed,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TabGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let port = self.cdp_port;
+            let id = self.target_id.clone();
+            tokio::spawn(async move {
+                let _ = close_tab(port, &id, Duration::from_secs(2)).await;
+            });
+        }
+    }
+}
+
+#[derive(Default)]
+struct AuthFailureEntry {
+    window_start_unix: u64,
+    failures: u32,
+    banned_until_unix: u64,
 }
 
 struct ActiveSession {
@@ -87,6 +136,7 @@ struct BrokerState {
     sessions: AsyncMutex<HashMap<String, ActiveSession>>,
     cooldowns: Mutex<BTreeMap<String, CooldownEntry>>,
     notified_blocks: Mutex<HashSet<String>>,
+    auth_failures: Mutex<HashMap<String, AuthFailureEntry>>,
 }
 
 impl BrokerState {
@@ -106,9 +156,61 @@ impl BrokerState {
         bool::from(equal & same_len)
     }
 
+    fn check_auth_ban(&self, ip: &str) -> Option<u64> {
+        let now = unix_now();
+        let map = self.auth_failures.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.get(ip)?;
+        if entry.banned_until_unix > now {
+            Some(entry.banned_until_unix - now)
+        } else {
+            None
+        }
+    }
+
+    fn record_auth_failure(&self, ip: &str) {
+        let now = unix_now();
+        let mut map = self.auth_failures.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_AUTH_TRACKER_ENTRIES {
+            map.retain(|_, e| {
+                e.banned_until_unix > now
+                    || now.saturating_sub(e.window_start_unix) < AUTH_FAIL_WINDOW_SEC
+            });
+            if map.len() >= MAX_AUTH_TRACKER_ENTRIES {
+                map.clear();
+            }
+        }
+        let entry = map.entry(ip.to_owned()).or_default();
+        if now.saturating_sub(entry.window_start_unix) >= AUTH_FAIL_WINDOW_SEC {
+            entry.window_start_unix = now;
+            entry.failures = 0;
+        }
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= AUTH_FAIL_THRESHOLD {
+            entry.banned_until_unix = now.saturating_add(AUTH_BAN_DURATION_SEC);
+            eprintln!(
+                "gemlatch broker WARNING: banning {ip} for {AUTH_BAN_DURATION_SEC}s after {} failed auth attempts",
+                entry.failures
+            );
+        }
+    }
+
+    fn clear_auth_failures(&self, ip: &str) {
+        let mut map = self.auth_failures.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(ip);
+    }
+
+    fn clear_notified_blocks(&self, session_id: &str) {
+        let prefix = format!("{session_id}:");
+        let mut set = self
+            .notified_blocks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set.retain(|entry| !entry.starts_with(&prefix));
+    }
+
     fn active_cooldowns(&self) -> BTreeMap<String, CooldownEntry> {
         let now = unix_now();
-        let mut map = self.cooldowns.lock().expect("cooldown lock poisoned");
+        let mut map = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, entry| entry.until_unix > now);
         map.clone()
     }
@@ -120,7 +222,7 @@ impl BrokerState {
         reason: Option<String>,
     ) -> BTreeMap<String, CooldownEntry> {
         let now = unix_now();
-        let mut map = self.cooldowns.lock().expect("cooldown lock poisoned");
+        let mut map = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, entry| entry.until_unix > now);
         map.insert(
             model.to_owned(),
@@ -150,7 +252,7 @@ impl BrokerState {
             let mut set = self
                 .notified_blocks
                 .lock()
-                .expect("notified_blocks lock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
             if set.len() > 2048 {
                 set.clear();
             }
@@ -171,7 +273,9 @@ impl BrokerState {
         })
         .to_string();
         tokio::spawn(async move {
-            let _ = post_http_webhook(&webhook_url, &payload).await;
+            if let Err(err) = post_http_webhook(&webhook_url, &payload).await {
+                eprintln!("gemlatch broker WARNING: notify_webhook failed: {err}");
+            }
         });
     }
 }
@@ -284,6 +388,7 @@ pub async fn run_broker_server(
         sessions: AsyncMutex::new(HashMap::new()),
         cooldowns: Mutex::new(initial_cooldowns),
         notified_blocks: Mutex::new(HashSet::new()),
+        auth_failures: Mutex::new(HashMap::new()),
     });
 
     let shutdown = CancellationToken::new();
@@ -308,18 +413,69 @@ pub async fn run_broker_server(
 
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     let addr = listener.local_addr()?;
-    eprintln!(
-        "gemlatch broker listening on {addr}; cdp=127.0.0.1:{}; max_concurrency={max_concurrency}",
-        config.cdp_port
-    );
+    if !addr.ip().is_loopback() {
+        eprintln!(
+            "gemlatch broker WARNING: listening on non-loopback address {addr}. When exposing behind cloudflared or Caddy, prefer --bind 127.0.0.1:3007 so only the local reverse proxy can reach the broker."
+        );
+    }
+    if let Some(webhook) = config.notify_webhook.as_deref() {
+        let trimmed = webhook.trim();
+        if trimmed.contains(['\r', '\n', '\0'])
+            || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
+        {
+            eprintln!(
+                "gemlatch broker WARNING: --notify-webhook must be a valid http:// or https:// URL without control characters"
+            );
+        }
+    }
+    match list_targets(config.cdp_port, Duration::from_secs(2)).await {
+        Ok(targets) => eprintln!(
+            "gemlatch broker listening on {addr}; cdp=127.0.0.1:{} (reachable, {} targets); max_concurrency={max_concurrency}",
+            config.cdp_port,
+            targets.len()
+        ),
+        Err(err) => eprintln!(
+            "gemlatch broker listening on {addr}; cdp=127.0.0.1:{} (NOT reachable yet: {err}); max_concurrency={max_concurrency}",
+            config.cdp_port
+        ),
+    }
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            shutdown.cancel();
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        shutdown.cancel();
+    })
+    .await?;
     Ok(())
+}
+
+fn extract_client_ip(request: &Request) -> String {
+    if let Some(cf_ip) = request
+        .headers()
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return cf_ip.to_owned();
+    }
+    if let Some(xff) = request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_owned();
+    }
+    if let Some(ConnectInfo(addr)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
+        return addr.ip().to_string();
+    }
+    "unknown".to_owned()
 }
 
 async fn require_bearer(
@@ -327,11 +483,21 @@ async fn require_bearer(
     request: Request,
     next: Next,
 ) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    let client_ip = extract_client_ip(&request);
+    if let Some(retry_after_sec) = state.check_auth_ban(&client_ip) {
+        return Err(broker_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_auth_failures",
+            "temporarily blocked after repeated authentication failures",
+            Some(retry_after_sec),
+        ));
+    }
     let auth = request
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
     if !state.verify_bearer(auth) {
+        state.record_auth_failure(&client_ip);
         return Err(broker_err(
             StatusCode::UNAUTHORIZED,
             "unauthorized",
@@ -339,6 +505,7 @@ async fn require_bearer(
             None,
         ));
     }
+    state.clear_auth_failures(&client_ip);
     Ok(next.run(request).await)
 }
 
@@ -500,19 +667,17 @@ async fn handle_acquire_session(
         }
     };
 
-    let setup_result = setup_session_on_tab(
+    let mut tab_guard = TabGuard::new(state.config.cdp_port, target.id.clone(), opened_new_tab);
+    setup_session_on_tab(
         &state,
         &req,
         &effective_models,
         &target,
         opened_new_tab,
         permit,
+        &mut tab_guard,
     )
-    .await;
-    if setup_result.is_err() && opened_new_tab {
-        let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
-    }
-    setup_result
+    .await
 }
 
 async fn setup_session_on_tab(
@@ -522,6 +687,7 @@ async fn setup_session_on_tab(
     target: &crate::cdp::CdpTarget,
     opened_new_tab: bool,
     permit: OwnedSemaphorePermit,
+    tab_guard: &mut TabGuard,
 ) -> Result<(StatusCode, Json<AcquireSessionResponse>), (StatusCode, Json<BrokerErrorBody>)> {
     let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
         return Err(broker_err(
@@ -578,8 +744,8 @@ async fn setup_session_on_tab(
             );
         }
         // Keep the tab open on ApprovalCard so the operator can approve in Chrome/noVNC.
-        if opened_new_tab && blocked.kind != BlockedKind::ApprovalCard {
-            let _ = close_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
+        if blocked.kind == BlockedKind::ApprovalCard {
+            tab_guard.disarm();
         }
         return Ok((
             StatusCode::OK,
@@ -687,6 +853,7 @@ async fn setup_session_on_tab(
         _permit: permit,
     };
     state.sessions.lock().await.insert(session_id, active);
+    tab_guard.disarm();
 
     Ok((StatusCode::CREATED, Json(response)))
 }
@@ -802,6 +969,7 @@ async fn handle_release_session(
     Query(query): Query<ReleaseQuery>,
 ) -> Json<ReleaseSessionResponse> {
     let removed = state.sessions.lock().await.remove(&session_id);
+    state.clear_notified_blocks(&session_id);
     match removed {
         Some(session) => {
             let should_close = query.close_tab && session.opened_new_tab;
@@ -844,6 +1012,7 @@ fn spawn_orphan_reaper(state: Arc<BrokerState>, shutdown: CancellationToken) {
                         ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
                     };
                     for session in expired {
+                        state.clear_notified_blocks(&session.session_id);
                         if session.opened_new_tab {
                             let _ = close_tab(
                                 state.config.cdp_port,
@@ -1036,18 +1205,78 @@ fn persist_cooldowns(state_dir: &Path, map: &BTreeMap<String, CooldownEntry>) ->
     Ok(())
 }
 
-/// Best-effort fire-and-forget HTTP POST JSON webhook (zero extra crates; supports http://host:port/path).
+/// Best-effort HTTP/HTTPS POST JSON webhook (zero extra crates; uses pure-Rust TCP for
+/// `http://` and system `curl` for `https://`).
 async fn post_http_webhook(raw_url: &str, json_body: &str) -> io::Result<()> {
     let trimmed = raw_url.trim();
-    let Some(rest) = trimmed.strip_prefix("http://") else {
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "webhook URL is empty or contains control characters",
+        ));
+    }
+    if trimmed.starts_with("https://") {
+        let mut child = Command::new("curl")
+            .arg("-sS")
+            .arg("-X")
+            .arg("POST")
+            .arg("-H")
+            .arg("Content-Type: application/json")
+            .arg("--data-binary")
+            .arg("@-")
+            .arg("-w")
+            .arg("\n%{http_code}")
+            .arg("--max-time")
+            .arg("5")
+            .arg("--")
+            .arg(trimmed)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(json_body.as_bytes()).await?;
+            stdin.shutdown().await?;
+        }
+        let output = tokio::time::timeout(Duration::from_secs(7), child.wait_with_output())
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "webhook curl timed out"))??;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(io::Error::other(format!(
+                "webhook curl failed ({:?}): {}",
+                output.status.code(),
+                stderr.trim()
+            )));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let status = stdout
+            .rsplit_once('\n')
+            .and_then(|(_, code)| code.trim().parse::<u16>().ok())
+            .unwrap_or(0);
+        if !(200..300).contains(&status) {
+            return Err(io::Error::other(format!(
+                "webhook endpoint returned HTTP {status}"
+            )));
+        }
         return Ok(());
+    }
+    let Some(rest) = trimmed.strip_prefix("http://") else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "webhook URL must start with http:// or https://",
+        ));
     };
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
     if authority.is_empty() || authority.contains('@') {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid webhook authority",
+        ));
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
@@ -1057,12 +1286,28 @@ async fn post_http_webhook(raw_url: &str, json_body: &str) -> io::Result<()> {
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json_body}",
         json_body.len()
     );
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
         let mut stream = TcpStream::connect((host, port)).await?;
         stream.write_all(req.as_bytes()).await?;
-        stream.flush().await
+        stream.flush().await?;
+        let mut resp = [0u8; 256];
+        let n = stream.read(&mut resp).await?;
+        let head = String::from_utf8_lossy(&resp[..n]);
+        let code = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        Ok::<u16, io::Error>(code)
     })
-    .await;
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "webhook HTTP request timed out"))??;
+    if !(200..300).contains(&status) {
+        return Err(io::Error::other(format!(
+            "webhook endpoint returned HTTP {status}"
+        )));
+    }
     Ok(())
 }
 
@@ -1095,6 +1340,7 @@ mod tests {
             sessions: AsyncMutex::new(HashMap::new()),
             cooldowns: Mutex::new(BTreeMap::new()),
             notified_blocks: Mutex::new(HashSet::new()),
+            auth_failures: Mutex::new(HashMap::new()),
         });
         let app = Router::new()
             .route("/broker/v1/health", get(handle_health))
@@ -1206,8 +1452,43 @@ mod tests {
     fn broker_client_rejects_invalid_urls() {
         assert!(BrokerClient::new("", "tok").is_err());
         assert!(BrokerClient::new("user:pass@host:3007", "tok").is_err());
-        assert!(BrokerClient::new("https://broker.internal:3007", "tok").is_err());
+        assert!(BrokerClient::new("ftp://broker.internal:3007", "tok").is_err());
+        assert!(BrokerClient::new("https://broker.example.com", "tok").is_ok());
+        assert!(BrokerClient::new("https://broker.internal:3007", "tok").is_ok());
         assert!(BrokerClient::new("broker.internal:3007", "tok").is_ok());
+    }
+
+    #[tokio::test]
+    async fn bearer_brute_force_triggers_temporary_429_ban() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let (app, token) = test_broker_router(dir.path(), &token_file);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let bad_client = BrokerClient::new(&addr.to_string(), "wrong-token").unwrap();
+        for _ in 0..AUTH_FAIL_THRESHOLD {
+            let err = bad_client.health(Duration::from_secs(3)).await.unwrap_err();
+            assert!(matches!(
+                err,
+                BrokerClientError::HttpStatus { status: 401, .. }
+            ));
+        }
+        // Subsequent attempt (even with valid token from same IP) is rate-limited with 429.
+        let good_client = BrokerClient::new(&addr.to_string(), token).unwrap();
+        let banned = good_client.health(Duration::from_secs(3)).await.unwrap_err();
+        assert!(matches!(
+            banned,
+            BrokerClientError::HttpStatus { status: 429, .. }
+        ));
+        server.abort();
     }
 
     #[test]

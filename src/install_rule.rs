@@ -45,6 +45,8 @@ pub struct InstallRuleOptions {
     pub dispatch_script: Option<PathBuf>,
     pub ui_mode: Option<String>,
     pub web_model: Option<String>,
+    pub broker_url: Option<String>,
+    pub broker_token_file: Option<PathBuf>,
     pub output: Option<PathBuf>,
     pub dry_run: bool,
     pub force: bool,
@@ -349,9 +351,25 @@ fn render_rule(opts: &InstallRuleOptions, script: &Path) -> io::Result<String> {
             ),
         )
     };
+    let broker_token_file = match &opts.broker_token_file {
+        Some(path) => Some(
+            path.to_str()
+                .filter(|s| !s.chars().any(unsafe_line_char))
+                .ok_or_else(|| {
+                    io::Error::other("--broker-token-file must be a single-line UTF-8 path")
+                })?,
+        ),
+        None => None,
+    };
     for (option, ps_flag, value) in [
         ("--ui-mode", "-UiMode", opts.ui_mode.as_deref()),
         ("--web-model", "-WebModel", opts.web_model.as_deref()),
+        ("--broker-url", "-BrokerUrl", opts.broker_url.as_deref()),
+        (
+            "--broker-token-file",
+            "-BrokerTokenFile",
+            broker_token_file,
+        ),
     ] {
         if let Some(value) = value {
             let flag = if cfg!(windows) { ps_flag } else { option };
@@ -525,6 +543,8 @@ mod tests {
             dispatch_script: Some(dir.join("path with spaces").join(DISPATCH_SCRIPT)),
             ui_mode: None,
             web_model: None,
+            broker_url: None,
+            broker_token_file: None,
             output: None,
             dry_run: false,
             force: false,

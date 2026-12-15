@@ -395,6 +395,17 @@ impl CdpClient {
         Ok(())
     }
 
+    pub async fn set_focus_emulation(&self, enabled: bool) -> Result<(), CdpError> {
+        let _ = self
+            .call(
+                "Emulation.setFocusEmulationEnabled",
+                json!({ "enabled": enabled }),
+                Duration::from_secs(5),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn eval_json(&self, expression: &str) -> Result<Value, CdpError> {
         let res = self
             .call(
@@ -824,6 +835,39 @@ mod resource_tests {
                 .is_err()
         );
         assert!(client.pending.lock().unwrap().is_empty());
+        drop(client);
+        peer.abort();
+    }
+
+    #[tokio::test]
+    async fn set_focus_emulation_sends_emulation_command() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(None::<Value>));
+        let seen_peer = seen.clone();
+        let peer = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            if let Some(Ok(Message::Text(text))) = websocket.next().await {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                *seen_peer.lock().unwrap() = Some(value.clone());
+                websocket
+                    .send(Message::Text(
+                        json!({"id": value["id"], "result": {}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
+        });
+        let client = CdpClient::connect(&format!("ws://{address}"), Duration::from_secs(3))
+            .await
+            .unwrap();
+        client.set_focus_emulation(true).await.unwrap();
+        let recorded = seen.lock().unwrap().clone().expect("recorded CDP call");
+        assert_eq!(recorded["method"], "Emulation.setFocusEmulationEnabled");
+        assert_eq!(recorded["params"], json!({ "enabled": true }));
         drop(client);
         peer.abort();
     }

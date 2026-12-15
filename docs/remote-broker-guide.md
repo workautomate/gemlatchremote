@@ -8,9 +8,9 @@
 
 | 角色 | 运行位置 | 职责 | 安全红线 |
 |---|---|---|---|
-| **专用 Chrome 服务器（Chrome Host）** | 常驻 Linux 桌面 / Windows 主机（配 VNC/RDP 便于人工审批） | 运行已登录个人 Google 账号的 Chrome（`127.0.0.1:9222`）+ `gemlatch broker`（监听内网 IP `3007`）；负责全局 FIFO 槽位互斥、跨机模型冷却、临时附件中转 | Chrome CDP **永不暴露到网络**；Broker **不接触任何开发机代码或 Git 仓库** |
-| **公网 HTTPS 入口** | 公网 VPS（Caddy / Nginx）或每台开发机各自的 `cloudflared` / `ngrok` | 将 Gemini Web 发出的官方 Streamable HTTP MCP 回调转发到对应开发机的 `3006` 端口 | 仅放行 `/mcp/*`，禁止暴露 `/local/*`、`/health`、`/abort` |
-| **开发机（Workstation A / B / N）** | 任意电脑（无需浏览器） | 运行本地 AI Coding Agent + 本地 `gemlatch --enable-delegate` 网关；执行 `gemlatch delegate --broker-url ...` 派单、本地验收与 Worktree 隔离交付 | 所有源码读写、沙箱、密钥脱敏、原子快照与回滚均在开发机本机完成 |
+| **专用 Chrome 服务器（Chrome Host）** | 常驻 Linux 桌面 / Windows 主机（配 VNC/RDP 便于人工审批） | 运行已登录个人 Google 账号的 Chrome（`127.0.0.1:9222`）+ `gemlatch broker`（监听本机回环 `127.0.0.1:3007`）；负责全局 FIFO 槽位互斥、跨机模型冷却、临时附件中转与防爆破鉴权 | Chrome CDP **永不暴露到网络**；Broker 仅绑定 `127.0.0.1:3007` 经 `cloudflared` 或 `Caddy` 终结 HTTPS，且**不接触任何开发机代码或 Git 仓库** |
+| **公网 HTTPS 反代入口** | **`cloudflared`（Cloudflare Tunnel）** 或 **`Caddy`** | ① 为专用 Chrome 服务器的 Broker（`127.0.0.1:3007`）提供 HTTPS 入口；② 将 Gemini Web 发出的官方 Streamable HTTP MCP 回调转发到对应开发机的 `3006` 端口 | Broker 仅放行 `/broker/v1/*`；MCP 入口仅放行 `/mcp/*`，禁止暴露 `/local/*`、`/health`、`/abort` |
+| **开发机（Workstation A / B / N）** | 任意电脑（无需浏览器） | 运行本地 AI Coding Agent + 本地 `gemlatch --enable-delegate` 网关；执行 `gemlatch delegate --broker-url https://...` 派单、本地验收与 Worktree 隔离交付 | 所有源码读写、沙箱、密钥脱敏、子进程环境变量清洗、原子快照与回滚均在开发机本机完成 |
 
 ---
 
@@ -19,13 +19,14 @@
 1. **Google 账号要求**：
    * 个人 Google 账号（非 Workspace 企业/教育账号），账号语言设为 **English (United States)**，并开启 **Gemini Apps Activity**。
    * 在专用 Chrome 服务器的调试 Chrome 中登录 Gemini Web，确认左侧 Preferences 下可见 `</> Developer Mode`。
-2. **内网互通（推荐 Tailscale / WireGuard）**：
-   * 专用 Chrome 服务器与各开发机处于同一私网（如 Tailscale Tailnet），开发机可直连 Chrome 服务器的内网 `<broker-ip>:3007`。
-   * **禁止将 Broker 3007 端口直接暴露到公网**。
+2. **反代与 HTTPS 暴露方式（二选一：`cloudflared` 或 `Caddy`）**：
+   * `gemlatch broker` 默认仅监听 `127.0.0.1:3007`，由同机 `cloudflared` 或 `Caddy` 负责终结 TLS/HTTPS 并转发到 `127.0.0.1:3007`。
+   * 开发机端原生支持 `--broker-url https://...`（底层复用系统自带的 `curl` 完成 TLS 握手，Bearer Token 通过 `0600` 临时 `-K` 配置文件传递，绝不出现在命令行进程列表中）。
+   * **禁止将 Broker 明文端口直接暴露到公网**；若 `--bind` 非回环地址，Broker 启动时会打印安全警告。
 3. **获取预编译二进制**：
    * 从 GitHub Actions 构建产物直接下载三平台可执行文件（`windows-x86_64`、`linux-x86_64` 静态 musl、`macos-aarch64`）：
      ```bash
-     gh run list -R workautomate/gemlatchremote --branch feat/remote-chrome-broker --limit 3
+     gh run list -R workautomate/gemlatchremote --branch main --limit 3
      gh run download <RUN_ID> -R workautomate/gemlatchremote
      ```
 
@@ -36,9 +37,14 @@
 ### 3.1 启动带本地回环 CDP 的 Chrome
 Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环（默认即 `127.0.0.1`）：
 
-* **Linux**：
+* **Linux / macOS（推荐使用内置脚本）**：
+  ```bash
+  ./scripts/start-chrome.sh
+  ```
+  或手动运行：
   ```bash
   google-chrome \
+    --remote-debugging-address=127.0.0.1 \
     --remote-debugging-port=9222 \
     --user-data-dir="$HOME/.gemlatch-chrome-profile" \
     "https://gemini.google.com/app"
@@ -54,27 +60,30 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
 首次启动后，在 Chrome 窗口内登录你的 Google 账号并确认进入英文界面的 Gemini Web。
 
 ### 3.2 启动 `gemlatch broker`
-绑定到 Chrome 服务器的**内网/Tailscale IP**（切勿绑定 `0.0.0.0` 到公网）：
+保持默认绑定 `127.0.0.1:3007`，由本机 `cloudflared` 或 `Caddy` 反代对外提供 HTTPS（Linux/macOS 可直接用 `./scripts/start-broker.sh`）：
 
 ```bash
 ./gemlatch broker \
-  --bind <broker-ip>:3007 \
+  --bind 127.0.0.1:3007 \
   --cdp-port 9222 \
   --token-file ./.runtime/broker.token \
   --state-dir ./.runtime/broker \
   --max-concurrency 1 \
   --default-ttl-sec 600 \
-  --novnc-url "http://<broker-ip>:6080/vnc.html"
+  --novnc-url "https://<你的noVNC域名>/vnc.html" \
+  --notify-webhook "https://<你的飞书/企业微信/钉钉Webhook>"
 ```
 
 * 首次运行会自动生成 43 位（256-bit）随机 Bearer Token 并以 `0600` 权限写入 `./.runtime/broker.token`。
-* 将该 Token 安全分发给需要接入的开发机（建议通过密码管理器或内网加密传输，不要写入公开仓库）。
+* 启动时会自动探测 `127.0.0.1:9222` 是否可达，并在日志中输出状态；若误绑定非回环地址或 Webhook URL 格式非法会立即告警。
+* 内置防暴力破解保护：自动读取 `CF-Connecting-IP`（Cloudflared）或 `X-Forwarded-For`（Caddy）识别客户端真实 IP，60 秒内连续鉴权失败 10 次将临时封禁该 IP 5 分钟（返回 HTTP `429`）。
+* 将 Token 安全分发给需要接入的开发机（保存为 `0600` 文件，不要写入公开仓库）。
 
 #### Broker 启动参数速查
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `--bind <IP:PORT>` | `127.0.0.1:3007` | 监听地址，生产环境请指定 Tailscale / WireGuard 内网 IP |
+| `--bind <IP:PORT>` | `127.0.0.1:3007` | 监听地址；配合 `cloudflared` / `Caddy` 反代时保持 `127.0.0.1:3007` 即可 |
 | `--cdp-port <PORT>` | `9222` | 本机 Chrome 回环 CDP 端口 |
 | `--token-file <PATH>` | `.runtime/broker.token` | 43 位 Bearer Token 文件路径（不存在时自动生成 `0600`） |
 | `--state-dir <DIR>` | `.runtime/broker` | 存放跨机冷却表 `cooldowns.json` 与临时附件目录（`0700`） |
@@ -82,42 +91,76 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
 | `--max-concurrency <N>` | `1` | 最大并发浏览器槽位数（建议保持 `1` 避免多标签页争抢焦点） |
 | `--default-ttl-sec <SEC>` | `600` | 孤立会话超时自动回收时间（开发机每次 `/probe` 会自动续期） |
 | `--novnc-url <URL>` | 无 | 可选远程桌面/noVNC 链接，人工审批阻塞时一并返回给开发机并写入报告 |
-| `--notify-webhook <URL>` | 无 | 可选内网 HTTP POST JSON Webhook，检测到审批卡片/登录/CAPTCHA 时按会话去重推送告警 |
+| `--notify-webhook <URL>` | 无 | 可选 HTTP/HTTPS POST JSON Webhook（原生支持 `https://` 飞书/企微/钉钉），检测到审批卡片/登录/CAPTCHA 时按会话去重推送告警 |
 
 ---
 
-## 4. 第二步：配置公网 MCP 回调入口
+## 4. 第二步：配置 HTTPS 反代入口（`cloudflared` 或 `Caddy`）
 
-Gemini Web 的官方 Custom MCP App 需要公网 HTTPS 地址。多台开发机有两种暴露方式：
+Broker 服务端（`127.0.0.1:3007`）和开发机 MCP 网关（`127.0.0.1:3006`）均聚焦 **`cloudflared`** 或 **`Caddy`** 两种反代方案：
 
-### 方式 A（推荐）：统一公网入口 + Tailscale 反代（Caddy）
-在一台公网 VPS 上配置 Caddy，为每台开发机分配独立路径前缀，开发机自身无需安装 `ngrok` 或 `cloudflared`：
+### 方案 A：`cloudflared`（Cloudflare Tunnel，免公网 IP / 免开防火墙端口）
 
-```caddyfile
-<你的公网域名> {
-    # 开发机 A（内网地址 pc-a.tailnet:3006）
-    handle_path /pc-a/* {
-        @mcp path /mcp/*
-        handle @mcp {
-            reverse_proxy pc-a.tailnet:3006
-        }
-        respond 404
-    }
+1. **Chrome 服务器（暴露 Broker）**：
+   在 Cloudflare Zero Trust Named Tunnel 的 `config.yml` 中将自定义域名指向本机回环 `127.0.0.1:3007`（或临时测试使用 `cloudflared tunnel --url http://127.0.0.1:3007`）：
+   ```yaml
+   tunnel: <TUNNEL_UUID>
+   credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+   ingress:
+     - hostname: broker.example.com
+       path: ^/broker/v1/.*
+       service: http://127.0.0.1:3007
+     - service: http_status:404
+   ```
+   > 安全要点：仅放行 `^/broker/v1/.*`，Broker 侧会自动读取 `CF-Connecting-IP` 执行 IP 级防爆破封禁；可在 Cloudflare Access 中再叠加一层 Service Token 或 IP 白名单。
 
-    # 开发机 B（内网地址 pc-b.tailnet:3006）
-    handle_path /pc-b/* {
-        @mcp path /mcp/*
-        handle @mcp {
-            reverse_proxy pc-b.tailnet:3006
-        }
-        respond 404
-    }
-}
-```
-> 安全要点：务必只放行 `/mcp/*`，其他路径统一返回 `404`，确保开发机 `/local/*` 控制面永不暴露。
+2. **开发机（暴露 MCP 回调入口）**：
+   在开发机上运行 Named Tunnel（仅放行 `/mcp/*`）或临时隧道：
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:3006
+   ```
 
-### 方式 B：每台开发机独立隧道
-在开发机上单独运行 `cloudflared tunnel --url http://127.0.0.1:3006` 或 `ngrok http 127.0.0.1:3006`。
+### 方案 B：`Caddy`（自有公网域名 / VPS，自动申请并续期 HTTPS 证书）
+
+1. **Chrome 服务器（暴露 Broker）**：
+   ```caddyfile
+   broker.example.com {
+       @broker path /broker/v1/*
+       handle @broker {
+           reverse_proxy 127.0.0.1:3007 {
+               flush_interval -1
+           }
+       }
+       respond 404
+   }
+   ```
+2. **统一公网 MCP 入口（多开发机共享一个域名）**：
+   ```caddyfile
+   mcp.example.com {
+       # 开发机 A（内网地址或 Tailscale 地址 pc-a.internal:3006）
+       handle_path /pc-a/* {
+           @mcp path /mcp/*
+           handle @mcp {
+               reverse_proxy pc-a.internal:3006 {
+                   flush_interval -1
+               }
+           }
+           respond 404
+       }
+
+       # 开发机 B（pc-b.internal:3006）
+       handle_path /pc-b/* {
+           @mcp path /mcp/*
+           handle @mcp {
+               reverse_proxy pc-b.internal:3006 {
+                   flush_interval -1
+               }
+           }
+           respond 404
+       }
+   }
+   ```
+   > 安全要点：务必只放行 `/broker/v1/*` 和 `/mcp/*`，其他路径统一返回 `404`，确保开发机 `/local/*` 控制面永不暴露。`flush_interval -1` 可避免 Streamable HTTP 响应被缓冲延迟。
 
 ### 在 Gemini Web Developer Mode 注册每台开发机
 在专用 Chrome 的 Gemini Web 中进入 `Preferences` → `</> Developer Mode`，为每台开发机添加一个 Custom MCP App：
@@ -141,39 +184,37 @@ Gemini Web 的官方 Custom MCP App 需要公网 HTTPS 地址。多台开发机�
 ```
 > 注意：`allowlist.toml` 与 `secret.key` 必须放在 `--root` 仓库目录之外，否则网关会按安全策略拒绝启动。
 
-### 5.2 配置环境变量（推荐）
-在开发机终端（或 `~/.bashrc` / PowerShell `$PROFILE`）配置 Broker 连接信息：
+### 5.2 配置默认连接参数（推荐使用 `config.toml`）
+`delegate`、`delegate-batch` 与 `doctor` 均按 **`CLI 参数 > 环境变量 > ~/.config/gemlatch/config.toml`** 优先级读取配置，无需每次在命令行重复传入。
 
-* **Linux / macOS / WSL**：
-  ```bash
-  export GEMLATCH_BROKER_URL="http://<broker-ip>:3007"
-  export GEMLATCH_BROKER_TOKEN="<broker.token中的43位密钥>"
-  export GEMLATCH_MENTION="pc-a"
-  export GEMLATCH_CLIENT_ID="pc-a-linux"
-  ```
-* **Windows (PowerShell)**：
-  ```powershell
-  $env:GEMLATCH_BROKER_URL   = "http://<broker-ip>:3007"
-  $env:GEMLATCH_BROKER_TOKEN = "<broker.token中的43位密钥>"
-  $env:GEMLATCH_MENTION      = "pc-a"
-  $env:GEMLATCH_CLIENT_ID    = "pc-a-win"
-  ```
-> 也可不设 `GEMLATCH_BROKER_TOKEN`，改用 `--broker-token-file /path/to/broker.token` 从本地 `0600` 文件读取。
+创建 `~/.config/gemlatch/config.toml`（Windows 为 `%USERPROFILE%\.config\gemlatch\config.toml`）：
+```toml
+broker_url = "https://broker.example.com"
+broker_token_file = "~/.config/gemlatch/broker.token"
+mention = "pc-a"
+client_id = "pc-a-linux"
+# 可选默认门禁：
+# ui_mode = "task"
+# web_model = "Pro,Thinking"
+```
+> 将从 Chrome 服务器拷贝过来的 43 位密钥写入 `~/.config/gemlatch/broker.token` 并设置 `chmod 600 ~/.config/gemlatch/broker.token`。也可改用环境变量 `GEMLATCH_BROKER_URL`、`GEMLATCH_BROKER_TOKEN_FILE`（或 `GEMLATCH_BROKER_TOKEN`）、`GEMLATCH_MENTION`、`GEMLATCH_CLIENT_ID`。
+> 安全保障：开发机 `shell_exec` 与 `exec` 子进程会自动剥离 `GEMLATCH_*TOKEN*`、`*SECRET*`、`*KEY*` 与 `GEMLATCH_BROKER_URL`，防止子进程意外读取 Broker 凭据。
 
 ### 5.3 运行全链路健康诊断（`gemlatch doctor`）
+配置好 `config.toml` 或环境变量后直接运行：
 ```bash
-./gemlatch doctor --broker-url "$GEMLATCH_BROKER_URL" --broker-token "$GEMLATCH_BROKER_TOKEN"
+./gemlatch doctor
 ```
 正常输出示例：
 ```text
 [PASS] gateway: reachable on 127.0.0.1:3006 (version=0.6.7, tools=10, fs_mode=sandbox, root=/path/to/repo)
 [WARN] tunnel: no local public HTTPS tunnel detected
 [PASS] delegate_mode: enable_delegate=true (get_pending_task & report_task_done active)
-[PASS] remote_broker: reachable at http://<broker-ip>:3007 (version=0.6.7, active=0/1, queued=0, cooldowns=0)
+[PASS] remote_broker: reachable at https://broker.example.com (version=0.6.7, active=0/1, queued=0, cooldowns=0)
 [PASS] remote_cdp: Chrome host loopback CDP 127.0.0.1:9222 is reachable
 Summary: all required checks passed (port=3006, cdp_port=9222, skip_cdp=false, warnings=1).
 ```
-*(若使用统一 Caddy 公网入口，本地没有运行 ngrok/cloudflared 时 `tunnel` 显示 `WARN` 属正常现象，不影响退出码 `0`。)*
+*(若使用统一 Caddy 公网入口，本地没有运行 cloudflared 时 `tunnel` 显示 `WARN` 属正常现象，不影响退出码 `0`。)*
 
 ---
 
@@ -220,7 +261,7 @@ Summary: all required checks passed (port=3006, cdp_port=9222, skip_cdp=false, w
 *(若已配置 `GEMLATCH_BROKER_URL` / `GEMLATCH_BROKER_TOKEN` 环境变量，可省略对应 CLI 参数。)*
 
 ### 6.5 人工介入 Webhook 告警载荷（`--notify-webhook`）
-当专用 Chrome 出现 Allow/Deny 审批卡片、Google 登录跳转或 CAPTCHA 时，Broker 会向 `--notify-webhook` 指定的内网 HTTP 端点发送一次去重 JSON POST：
+当专用 Chrome 出现 Allow/Deny 审批卡片、Google 登录跳转或 CAPTCHA 时，Broker 会向 `--notify-webhook` 指定的 HTTP/HTTPS 端点发送一次去重 JSON POST（支持 `https://` 飞书/企微/钉钉 Webhook，请求失败或非 2xx 会打印告警日志）：
 ```json
 {
   "event": "gemlatch_broker_blocked",
@@ -237,10 +278,13 @@ Summary: all required checks passed (port=3006, cdp_port=9222, skip_cdp=false, w
 
 ### 6.6 接入宿主 AI Agent（Claude Code / Cursor / Antigravity）
 ```bash
-./gemlatch install-rule --agent claude --mention pc-a
+./gemlatch install-rule --agent claude --mention pc-a \
+  --broker-url "https://broker.example.com" \
+  --broker-token-file "$HOME/.config/gemlatch/broker.token"
 # 或 --agent cursor / --agent antigravity
+# 若已在 ~/.config/gemlatch/config.toml 中配置，也可省略 --broker-url 与 --broker-token-file
 ```
-安装规则后在对应宿主 Agent 中**新开一个对话**，只要环境已配置 `GEMLATCH_BROKER_URL` 与 `GEMLATCH_BROKER_TOKEN`，宿主 Agent 自动外包任务即会经由远端 Chrome Broker 执行。
+安装规则后在对应宿主 Agent 中**新开一个对话**，派发脚本 `dispatch-delegate.sh` / `dispatch-delegate.ps1` 会自动透传 Broker 参数（或读取 `config.toml` / 环境变量），宿主 Agent 自动外包任务即会经由远端 Chrome Broker 执行。
 
 ---
 
@@ -264,12 +308,12 @@ Summary: all required checks passed (port=3006, cdp_port=9222, skip_cdp=false, w
 ### 常见排查命令
 1. **检查 Broker 实时状态与排队深度**：
    ```bash
-   curl -H "Authorization: Bearer $GEMLATCH_BROKER_TOKEN" \
-     "http://<broker-ip>:3007/broker/v1/health"
+   curl -H "Authorization: Bearer $(cat ~/.config/gemlatch/broker.token)" \
+     "https://broker.example.com/broker/v1/health"
    ```
 2. **检查全局模型冷却表**：
    ```bash
-   curl -H "Authorization: Bearer $GEMLATCH_BROKER_TOKEN" \
-     "http://<broker-ip>:3007/broker/v1/cooldowns"
+   curl -H "Authorization: Bearer $(cat ~/.config/gemlatch/broker.token)" \
+     "https://broker.example.com/broker/v1/cooldowns"
    ```
-3. **开发机异常崩溃后槽位未释放**：无需手动重启 Broker，孤立会话会在 `ttl_sec` 过期后由后台 Reaper 每 `10s` 自动回收并关闭对应标签页；也可通过 `DELETE /broker/v1/sessions/<session_id>?close_tab=true` 手动释放。
+3. **开发机异常崩溃后槽位未释放**：无需手动重启 Broker，孤立会话会在 `ttl_sec` 过期后由后台 Reaper 每 `10s` 自动回收并关闭对应标签页；若请求中途断连，RAII `TabGuard` 也会自动关闭新开标签页；也可通过 `DELETE /broker/v1/sessions/<session_id>?close_tab=true` 手动释放。

@@ -28,7 +28,7 @@ Prioritizes semantic attributes and custom elements over minified class names:
 
 | Element | Default Selectors (ordered fallback) | Notes |
 |---|---|---|
-| Prompt input | `div.ql-editor[contenteditable="true"]`, `rich-textarea [contenteditable="true"]`, `div[role="textbox"][contenteditable="true"]` | Must use CDP `Input.insertText` after focusing; never mutate `.innerText` directly or Angular/Quill will keep Send disabled. |
+| Prompt input | `div.ql-editor[contenteditable="true"]`, `rich-textarea [contenteditable="true"]`, `div[role="textbox"][contenteditable="true"]` | Enables `Emulation.setFocusEmulationEnabled(true)` + `Page.bringToFront` before focusing, inserts UTF-8 chunks via CDP `Input.insertText`, and verifies observed input length (with one re-focus retry on `0` length) before clicking Send; never mutates `.innerText` directly. |
 | Send button | `button[aria-label*="Send"]`, `button[data-test-id="send-button"]`, `button.send-button` | Check `!disabled && aria-disabled !== "true"`. Fallback to CDP `Input.dispatchKeyEvent` (`Enter`). |
 | Stop generating button | `button[aria-label*="Stop"]`, `button[data-test-id="stop-button"]`, `button.stop-button` | Presence indicates Gemini Web is actively streaming/generating. |
 | Assistant response container | `model-response`, `message-content`, `[data-test-id*="model-response"]`, `.model-response-text` | Read last visible element's `.innerText`. |
@@ -38,7 +38,7 @@ Prioritizes semantic attributes and custom elements over minified class names:
 | Rate-limit / Captcha banner | Visible text matching captcha / rate-limit / unusual traffic patterns | Immediately exits with code `4` (`NeedsHuman`). |
 | UI mode button (`mode_button`) | `gem-segmented-button button`, `button[aria-pressed]` | Detects/switches active `chat` or `task` mode (excludes sidenav). |
 | Model picker (`model_picker`) | `button[data-test-id="bard-mode-menu-button"]`, `button[aria-label*="mode picker"]` | Reads active model label (`innerText` or `aria-label` `currently ...`) and opens dropdown. |
-| Model option (`model_option`) | `[role="menuitemradio"]`, `gem-menu-item`, `[data-test-id^="bard-mode-option-"]`, `[role="menuitem"]` | Matches expected `--web-model` tokens inside the opened model menu. |
+| Model option (`model_option`) | `[role="menuitemradio"]`, `gem-menu-item`, `[data-test-id^="bard-mode-option-"]`, `[role="menuitem"]` | Matches expected `--web-model` tokens inside the opened model menu; filters out disabled items and `data-test-id` `*upsell*` promo options so candidate fallback skips billing prompts. |
 
 ## 3. `report_task_done` Annotations & Sentinel Fallback
 

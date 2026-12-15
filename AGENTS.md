@@ -13,12 +13,31 @@
 - `docs/remote-broker-guide.md`：完整中文部署与使用说明文档。
 - `.github/workflows/ci.yml`：支持 `main` / `feat/*` 与 `workflow_dispatch` 触发，自动执行全套质量门禁并产出 `windows-x86_64`、`linux-x86_64`（musl 静态）、`macos-aarch64` 三平台编译产物。
 
+## 仓库分工与上游同步策略
+- `upstream`（`https://github.com/DicSeek/gemlatch`）：保持与原版 `gemlatch` 同步，定期检查上游更新，择优合入至本仓库。
+- `origin`（`https://github.com/workautomate/gemlatchremote`）：二次开发主仓库，所有远程 Chrome Broker 与增强修复均维护于此。
+- 服务端暴露聚焦 **`cloudflared`（Cloudflare Tunnel）** 与 **`Caddy`** 两种 HTTPS 反代方式，Broker 默认绑定 `127.0.0.1:3007`。
+
 ## 当前状态
 - **已完成（2026-12-14）**：
   - 完成全部 10 个 Dependabot PR（`#1`–`#10`，含 `rmcp 3.13.0`、`tokio-tungstenite 0.30.0`、`windows-sys 0.101.0`、`jiff 1.1.1`、`rand 0.10.5` 及 GitHub Actions v7/v8 升级）Review 并合入 `main`。
-  - 完成全项目代码深度审计，修复标签页泄漏、冷却模型过滤、审批卡片防误关、`waiting_count` 泄漏、Webhook 告警、`delegate-batch` 透传、HTTP 截断检测、远程 watchdog 兜底及 `task_bus` CI fsync 抖动单测。
-  - 将 `feat/remote-chrome-broker` 合入 `main` 并推送触发 `main` 分支全量 CI 与三平台 Release 二进制打包。
-  - 注意：当前 VPS 仅 1GB 内存，所有 Rust 编译与测试均交由 GitHub Actions 执行。
+  - 完成第一轮代码审计与修复并将 `feat/remote-chrome-broker` 合入 `main`。
+- **已完成（2026-12-15，本地未提交，待用户确认后推送至 `origin/main` 触发 GitHub Actions 编译测试）**：
+  - **Phase 1 — 借鉴 `gemini-mcp-bridge` 的浏览器自动化增强**：
+    - `src/cdp.rs`：新增 `CdpClient::set_focus_emulation(bool)`（`Emulation.setFocusEmulationEnabled`）及单测。
+    - `src/gemini_dom.rs`：在交互入口统一通过 `prepare_interactive_focus()` 启用后台焦点模拟；在 `DISABLED_OPTION_HELPER` 中过滤 `data-test-id` 含 `upsell` 的升级项；在分块 `Input.insertText` 后新增发送前长度完整性校验（空输入自动重聚焦重试一次，截断 fail-closed 报错）及单测。
+    - `docs/internal/cdp-findings.md`：同步更新契约说明。
+  - **Phase 2 — `gemlatchremote` 全项目安全性、稳定性与易用性全面修复（零新增 Cargo 依赖）**：
+    - `src/broker/client.rs`：新增原生 `https://` 支持（经系统 `curl` + `0600` 临时 `-K` 配置文件传 Token + stdin 传 body）；修复 Chunked 解码按帧解析终止条件（避免正文含 `0\r\n\r\n` 被截断）；拒绝 URL/Token/`session_id` 中的控制字符与 CRLF 防头注入；补充单测。
+    - `src/broker/server.rs`：新增 `TabGuard` RAII 防止 `acquire_session` 中途断连泄漏标签页；在 `require_bearer` 新增 IP 级防暴力破解限流（识别 `CF-Connecting-IP` / `X-Forwarded-For` / `ConnectInfo`，60s 失败 10 次封禁 5 分钟返回 `429`）及单测；启动时探测 CDP 可达性、告警非回环绑定与非法 Webhook URL；升级 `post_http_webhook` 原生支持 `https://`（经 `curl`）、校验 CRLF 并记录非 2xx/错误日志；会话释放与 reaper 清理 `notified_blocks`；锁获取改为 `unwrap_or_else(|e| e.into_inner())`。
+    - `src/delegate/browser_backend.rs`：远端 `probe()` 针对瞬时 `Io`/`Timeout` 错误新增 250ms/500ms 两次退避重试。
+    - `src/shell.rs` & `src/exec.rs`：子进程自动剥离 `GEMLATCH_*TOKEN*`、`*SECRET*`、`*KEY*` 与 `GEMLATCH_BROKER_URL` 环境变量。
+    - `src/main/server.rs`：`RwLock`/`Mutex` 锁恢复改为 `unwrap_or_else(|e| e.into_inner())` 消除锁毒化 panic。
+    - `src/main.rs`：新增 `~/.config/gemlatch/config.toml` 默认配置加载（优先级 `CLI > env > config.toml`，支持 `GEMLATCH_BROKER_TOKEN_FILE` 与 `~/` 展开）。
+    - `src/main/cli.rs`、`src/install_rule.rs`、`examples/dispatch-delegate.{sh,ps1}`：新增 `--broker-url` / `--broker-token-file` / `--client-id` 透传与规则生成支持。
+    - `scripts/start-chrome.sh`、`scripts/start-broker.sh`：补齐 Linux/macOS 启动脚本。
+    - `docs/remote-broker-guide.md` & `docs/remote-broker-design.md`：聚焦 `cloudflared` 与 `Caddy` 反代方案、HTTPS Broker/Webhook 与 `config.toml` 同步更新。
+  - 注意：当前 VPS 仅 1GB 内存且未安装 `cargo`，所有 Rust 编译与测试均交由 GitHub Actions 执行。
 - **下一步**：
-  - 使用 `gh run download <MAIN_RUN_ID> -R workautomate/gemlatchremote` 下载 `main` 最新三平台产物，在专用 Chrome 服务器与开发机进行实机联调（参考 `docs/remote-broker-guide.md`）。
+  - 待用户确认后提交并推送本次改动至 `origin/main`，由 GitHub Actions 执行 `cargo test`、`clippy` 与三平台构建。
 - **阻塞项**：无。

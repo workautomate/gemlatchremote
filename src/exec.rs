@@ -429,6 +429,17 @@ impl AllowlistExecutor {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("CARGO_TERM_COLOR", "never");
+        for (key, _) in std::env::vars_os() {
+            if let Some(name) = key.to_str()
+                && name.starts_with("GEMLATCH_")
+                && (name.contains("TOKEN")
+                    || name.contains("SECRET")
+                    || name.contains("KEY")
+                    || name == "GEMLATCH_BROKER_URL")
+            {
+                command.env_remove(&key);
+            }
+        }
         if let Some(target) = &self.cargo_target_dir {
             command.env("CARGO_TARGET_DIR", strip_verbatim_prefix(target));
         }

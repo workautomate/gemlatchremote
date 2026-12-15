@@ -120,6 +120,17 @@ pub(crate) async fn execute_configured(
     let cwd = resolve_cwd_with_sandbox(sandbox, subpath)?;
     let mut invocation = build_command(command, shell)?;
     invocation.current_dir(strip_verbatim_prefix(cwd));
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str()
+            && name.starts_with("GEMLATCH_")
+            && (name.contains("TOKEN")
+                || name.contains("SECRET")
+                || name.contains("KEY")
+                || name == "GEMLATCH_BROKER_URL")
+        {
+            invocation.env_remove(&key);
+        }
+    }
     if let Some(path) = cargo_target_dir {
         invocation.env("CARGO_TARGET_DIR", strip_verbatim_prefix(path));
     }

@@ -52,6 +52,12 @@ param(
 
     [string]$WebModel = $env:GEMLATCH_WEB_MODEL,
 
+    [string]$BrokerUrl = $env:GEMLATCH_BROKER_URL,
+
+    [string]$BrokerTokenFile = $env:GEMLATCH_BROKER_TOKEN_FILE,
+
+    [string]$ClientId = $env:GEMLATCH_CLIENT_ID,
+
     [string]$GemlatchBin = $env:GEMLATCH_BIN,
 
     [int]$TimeoutSec = 600,
@@ -279,6 +285,15 @@ if ($isBatch) {
     if (-not [string]::IsNullOrWhiteSpace($WebModel)) {
         $baseArgs += @('--web-model', $WebModel.Trim())
     }
+    if (-not [string]::IsNullOrWhiteSpace($BrokerUrl)) {
+        $baseArgs += @('--broker-url', $BrokerUrl.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($BrokerTokenFile)) {
+        $baseArgs += @('--broker-token-file', $BrokerTokenFile.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ClientId)) {
+        $baseArgs += @('--client-id', $ClientId.Trim())
+    }
     if ($StopOnError) {
         $baseArgs += '--stop-on-error'
     }
@@ -385,6 +400,15 @@ if ($isBatch) {
     }
     if (-not [string]::IsNullOrWhiteSpace($WebModel)) {
         $baseArgs += @('--web-model', $WebModel.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($BrokerUrl)) {
+        $baseArgs += @('--broker-url', $BrokerUrl.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($BrokerTokenFile)) {
+        $baseArgs += @('--broker-token-file', $BrokerTokenFile.Trim())
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ClientId)) {
+        $baseArgs += @('--client-id', $ClientId.Trim())
     }
     if ($Force) {
         $baseArgs += '--force'
