@@ -1,107 +1,127 @@
-[简体中文](README.zh-CN.md) | **English**
+# GemLatch Remote
 
-# GemLatch
+**GemLatch Remote** 是一套面向多开发机共享场景的 **远程 Chrome CDP Broker 与 Gemini Web 闭环委派网关**（单二进制 Rust 实现，零额外运行时依赖）。
 
-[![CI](https://github.com/DicSeek/gemlatch/actions/workflows/ci.yml/badge.svg)](https://github.com/DicSeek/gemlatch/actions/workflows/ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/DicSeek/gemlatch?sort=semver)](https://github.com/DicSeek/gemlatch/releases/latest)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+它将登录了个人 Google 账号的 Chrome 与 CDP 控制面集中托管在一台专用宿主机（如常驻 Windows PC 或远程 Linux 主机）上，通过 `cloudflared` 或 `Caddy` 提供 HTTPS 入口；任意开发机（Windows / Linux / macOS / WSL / 无桌面云主机）无需安装 Chrome，即可让本地 AI Coding Agent（Claude Code、Cursor 等）安全地向 Gemini Web 派单并完成本地沙箱读写与 Worktree 隔离交付。
 
-Let Claude Code, Cursor, or Antigravity delegate heavy repo work to Gemini Web while spending `0` host tokens waiting — or use Gemini Web directly as your local Coding Agent via official MCP Developer Mode.
+> 本项目参考并基于 [DicSeek/gemlatch](https://github.com/DicSeek/gemlatch) 二次开发，遵循原项目 `GPL-3.0-only` 开源协议。
 
-<p align="center">
-  <img src="docs/images/demo-2-subagent-split.gif" alt="GemLatch subagent delegation demo" width="820">
-</p>
-<p align="center">
-  <img src="docs/images/quota-comparison.png" alt="GemLatch quota comparison and dual-mode architecture" width="820">
-</p>
+---
 
-## Prerequisites
+## 核心特性
 
-GemLatch relies on Google's official Custom MCP Apps / Gemini Apps Developer Mode ([gemini.google.com/devmode](https://gemini.google.com/devmode)). **The main prerequisite is an English interface**: set your Google Account language to **English (United States)** and reload Gemini Web before looking for Developer Mode.
+- **Chrome 与开发机解耦**：Chrome（`127.0.0.1:9222`）与 `gemlatch broker`（`127.0.0.1:3007`）仅运行在专用宿主机，开发机不装浏览器、不存 Google 登录态；Broker 本身也不接触任何开发机源码与 Git 仓库。
+- **HTTPS 反代优先（`cloudflared` / `Caddy`）**：客户端原生支持 `--broker-url https://...` 与 HTTPS Webhook 通知，Bearer Token 通过 `0600` 临时文件传递，不暴露在进程命令行中。
+- **跨公网容错与停滞自愈**：
+  - 区分可重试瞬态错误（网络 I/O、超时、反代 `502/503/504/520..524`），统一采用 ±30% 指数退避抖动重试。
+  - 发送前页面门禁校验 + 新会话失败自动销毁标签页并重开重试。
+  - 首包响应超时与生成停滞检测（支持自动 `nudge` 恢复与可见错误横幅识别中止）。
+  - 提供 `/broker/v1/health`（存活）与 `/broker/v1/ready`（CDP 就绪）双探针。
+- **安全加固**：常量时间 Bearer 鉴权、基于 `CF-Connecting-IP` / `X-Forwarded-For` 的 IP 防爆破限流（`429`）、防 CRLF 注入校验、子进程自动清洗敏感环境变量、跨机模型冷却表与孤立会话 TTL 回收。
+- **Windows 宿主机自愈脚本套件**：开箱即用的 PowerShell 5.1 兼容脚本，覆盖防后台节流 Chrome 启动、精准僵尸进程清理、Chrome + Broker + `cloudflared` 统一看门狗与开机计划任务托管。
 
-Also check the account setup:
+---
 
-1. **Use a personal Google account** (Google Workspace business/education accounts are not supported).
-2. **Enable Gemini Apps Activity / History.**
+## 架构概览
 
-Google also requires a **public HTTPS Streamable HTTP** endpoint (MCP `2025-03-26`–`2025-11-25`) — direct `localhost` URLs and legacy SSE are not accepted, so pair GemLatch with an HTTPS tunnel (`ngrok` recommended, or `cloudflared`). Optional `delegate` mode additionally requires Chrome launched with `--remote-debugging-port=9222` and a separate `--user-data-dir` (required since Chrome 136).
-
-(Availability reference: US region and age 18+ may affect access. Check whether Developer Mode is actually available for your account; the language setting alone does not guarantee access.)
-
-## Installation
-
-Download the archive for your platform from [GitHub Releases](https://github.com/DicSeek/gemlatch/releases/latest), extract it, and run:
-
-```bash
-# Linux / macOS — auto-creates ./secret.key (0600) on first run; Windows users can double-click start.bat
-./gemlatch --root /path/to/your/project --allowlist ./allowlist.toml --key-file ./secret.key
+```text
+开发机 A / B / N（无需 Chrome）                      专用 Chrome 宿主机（Windows / Linux）
+┌──────────────────────────────────┐               ┌──────────────────────────────────────┐
+│ AI Coding Agent (Claude/Cursor)  │               │  cloudflared / Caddy (HTTPS 反代)     │
+│        │                         │  HTTPS        │           │ 仅放行 /broker/v1/*       │
+│  gemlatch delegate --broker-url ─┼───────────────┼──────────▶│ gemlatch broker (:3007)  │
+│  gemlatch MCP 网关 (:3006)       │               │           │ (FIFO 互斥 / 冷却 / 鉴权)  │
+│  (本地沙箱 / 脱敏 / Worktree)     │◀── MCP 回调 ──┼─── Gemini Web ◀── Chrome CDP (:9222) │
+└──────────────────────────────────┘               └──────────────────────────────────────┘
 ```
 
-For Windows PowerShell scripts (`start.ps1` / `stop.ps1` / `rotate-key.ps1`), building from source (`Rust 1.96+`), and tunnel setup, see [docs/setup.md](docs/setup.md).
+---
 
-## Quick Start
+## 快速开始
 
-1. **Expose the gateway over HTTPS**: start `gemlatch` (port `3006`) and run `ngrok http 127.0.0.1:3006` (or `cloudflared tunnel --url http://127.0.0.1:3006`), then combine your domain with the auto-generated 43-char key in `./secret.key` (or `.runtime/secret.key` when using Windows `start.bat` / `scripts/start.ps1`): `https://<your-domain>/mcp/<key>`.
-2. **Open Developer Mode in Gemini Web**: switch your Google account language to English (US), open [gemini.google.com](https://gemini.google.com), and click `</> Developer Mode` in the sidebar under **Preferences**.
-3. **Register the Custom MCP App**: paste your full `https://.../mcp/<key>` URL, select `Streamable HTTP`, and save — confirm **8 tools** appear by default (`9` with `--enable-shell-exec`, `10` with `--enable-delegate`, up to `12` with `--enable-read-image`).
-4. **Run your first local Coding Agent task**: open a new Gemini Web chat, mention `@<Your App Name>` once (not needed on follow-up turns in the same chat), and ask Gemini to inspect your repo with `workspace_snapshot` or `code_outline`. Mutating tools trigger Gemini's native **Allow / Deny** card.
-5. **Run your first subagent task (optional)**: start with `--enable-delegate`, launch Chrome with `--remote-debugging-port=9222 --user-data-dir=<dir>` (signed in to Gemini), and run `gemlatch delegate --task-file task.md --mention <AppName> --new-chat --format json`.
-6. **Wire up your host agent for automatic delegation**: run `gemlatch install-rule --agent antigravity --mention <AppName>` (also supports `claude` / `cursor` — writes the rule file with resolved absolute paths and app name), then **start a new chat** in your host agent so it loads the rule automatically. On Windows, double-click `start-delegate.bat` to start Mode 2 and auto-launch debug Chrome (the first time you switch from 8 to 10 tools, refresh/save the app once in Developer Mode).
+### 1. 获取二进制
 
-> [!IMPORTANT]
-> - **You must mention `@<Your App Name>` to invoke MCP tools**: in Gemini Web, include `@<Your App Name>` (the exact Custom MCP App name you registered in Developer Mode) in the **first message of every new chat** to activate GemLatch tools; follow-up turns in the same chat do not need `@`. In `delegate` / `install-rule`, pass the same name without `@` via `--mention <AppName>`.
-> - **Host-agent auto-delegation requires installing the rule + opening a new chat**: after running Step 6 (`gemlatch install-rule`), open a new conversation in Antigravity, Claude Code, or Cursor for automatic delegation to take effect.
+从本仓库 GitHub Actions 构建产物下载对应平台的可执行文件（`windows-x86_64` / `linux-x86_64` 静态 musl）：
 
-> **Troubleshooting**: For Mode 1 (Local Coding Agent), run `gemlatch doctor --skip-cdp` to check the local gateway (on Windows, run `.\scripts\verify-public.ps1 -FullSmoke` to verify the public HTTPS tunnel); for Mode 2 (`--enable-delegate`), run `gemlatch doctor` for an end-to-end check.
+```bash
+gh run list -R workautomate/gemlatchremote --branch main --limit 3
+gh run download <RUN_ID> -R workautomate/gemlatchremote
+```
 
-## Two Modes
+或自行编译（需 Rust 1.96+）：
 
-### Local Coding Agent (Default Safe Mode)
+```bash
+cargo build --release --locked
+```
 
-Chat with Gemini Web about your local repo over official Streamable HTTP MCP with zero browser automation. The default mode exposes **8 sandboxed tools** under `--root`, including file creation with `safe_patch` (`create: true`), allowlisted commands with `scoped_exec`, and atomic snapshot restoration with `rollback_last`. Use `gemlatch workspace set <dir>` to switch projects without a restart. See [docs/reference.md](docs/reference.md).
+### 2. 部署专用 Chrome 宿主机（Windows 推荐流程）
 
-- **Protocol-safe secret redaction** runs by default in v0.6.0 and is configured under `[redaction]` in `allowlist.toml`. Read tools refuse to open sensitive files such as `.env*`, `id_rsa*`, `*.pem`, and `*.key` by default. `safe_patch` rejects writes that introduce `[REDACTED` placeholders.
-- **Write fences** in `safe_patch` enforce `allowed_write_globs` and `forbidden_paths`. For **optimistic concurrency**, pass the 16 hex digits from a `batch_read` `sha256:<16hex>` header as `expected_sha256` to reject stale edits before the batch writes.
-- **External read-only roots** configured with `--read-root <alias=DIR>` now cover `workspace_snapshot`, `code_outline`, `code_search`, and `batch_read`. Clients that render MCP `ImageContent` can also use `--enable-read-image` to opt in to `read_image` for these roots.
-- **Declaration ranges** in `code_outline` show 1-based `Lstart-Lend` lines for Rust and TS/TSX using pure Rust parsers with zero C dependencies. `git_diff` adds a budgeted **`[SYMBOL SUMMARY]`** that flags public API changes.
-- **Deterministic preflight** with `workspace_snapshot(include_preflight=true)` checks Git state, project manifests and lockfiles, and CI workflow triggers without invoking a shell.
+在专用 Windows 主机上打开 PowerShell：
 
-### Subagent Delegation (`--enable-delegate`)
+```powershell
+# 1) 启动独立 Profile 的调试 Chrome（内置防后台节流，并在登录 Gemini 后自动返回）
+.\scripts\start-chrome.ps1 -WaitForLogin
 
-This mode adds `get_pending_task`, `report_task_done`, and loopback Chrome CDP for single-command delegation from Claude Code, Cursor, or Antigravity. `gemlatch delegate --attach <FILE>` sends local images, PDFs, or documents directly to Gemini Web. Tool calls use official MCP, and the host receives a JSON report of up to 3 KiB while spending `0` tokens waiting. The signed-in browser handles credentials. Sign-in blocks, CAPTCHA, and Allow/Deny timeouts return `needs_human` (exit code `4`). Run `gemlatch doctor` to check the gateway, delegation, Chrome CDP, and Gemini Web readiness. See [docs/delegate-guide.md](docs/delegate-guide.md).
+# 2) 前台试运行看门狗（统一守护 Chrome CDP + Broker + cloudflared）
+.\scripts\watch-gemlatch.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
 
-- **Worktree isolation** in v0.6.0 uses `--isolate` to create a clean `git worktree` outside the repository from `HEAD` or `--base-ref`. Use `--export-patch-only` to export a patch or `--share-cargo-target` to reuse the original Cargo build directory. When the task commits changes, the report includes `isolation_branch`, `commit_sha`, and a `git cherry-pick` command. Failed-task patches are saved under `.runtime/<port>/reports/`.
-- **Detached execution** with `--detach` returns a task ID and worker PID. `gemlatch wait <task_id>` reads the report over loopback with `0` host tokens spent waiting. The gateway recovers orphaned leases after a crash.
-- **Per-task write fences** from `--allow-write` and `--forbid-write` further constrain `safe_patch` alongside the gateway's write fences.
-- **Global model cooldowns** persist across workspaces. A rate-limited dispatch returns `rate_limited` (exit code `15`) with `retry_after_sec`.
+# 3) 确认正常后，注册为 Windows 登录后自动运行的计划任务（无 3 天中止与电池限制）
+.\scripts\install-windows-task.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
+```
 
-## Documentation
+首次启动 `gemlatch broker` 会在 `.runtime/broker.token` 自动生成 43 位随机 Bearer Token。Linux 宿主机可使用 `./scripts/start-chrome.sh` 与 `./scripts/start-broker.sh`，反代配置（`cloudflared` / `Caddy`）详见 [远程 Broker 部署与使用指南](docs/remote-broker-guide.md)。
 
-| Document | Description |
+### 3. 开发机接入（无需浏览器）
+
+在开发机保存 `~/.config/gemlatch/config.toml`（将宿主机生成的 Token 存为 `0600` 权限文件）：
+
+```toml
+broker_url = "https://broker.example.com"
+broker_token_file = "~/.config/gemlatch/broker.token"
+client_id = "dev-laptop"
+```
+
+验证连通性与远端 Chrome 状态：
+
+```bash
+gemlatch doctor
+```
+
+启动本地 MCP 网关并向远端派单：
+
+```bash
+gemlatch --root /path/to/your/repo --enable-delegate
+gemlatch delegate --task "检查当前模块并补充单元测试"
+```
+
+---
+
+## 脚本清单
+
+| 脚本 | 适用平台 | 用途 |
+|---|---|---|
+| `scripts/start-chrome.ps1` | Windows | 启动独立 Profile 的回环 CDP Chrome（防节流、精准清僵尸进程、等待登录） |
+| `scripts/start-broker.ps1` | Windows | 启动 `gemlatch broker`，支持 `-AutoStartChrome` |
+| `scripts/watch-gemlatch.ps1` | Windows | 统一看门狗：巡检 Chrome + Broker + `cloudflared`，支持租约感知、熔断与日志轮转 |
+| `scripts/install-windows-task.ps1` | Windows | 注册 / 卸载开机登录自启计划任务 |
+| `scripts/start-chrome.sh` | Linux / macOS | 启动独立 Profile 的回环 CDP Chrome |
+| `scripts/start-broker.sh` | Linux / macOS | 启动 `gemlatch broker` |
+
+---
+
+## 文档导航
+
+| 文档 | 说明 |
 |---|---|
-| [docs/setup.md](docs/setup.md) | Prebuilt archives, source builds, Windows scripts, ngrok/cloudflared, Gemini Web connection, testing, and troubleshooting |
-| [docs/reference.md](docs/reference.md) | Dual-mode architecture, 8 default and 4 opt-in tools, `allowlist.toml` and `extra_read_roots`, secret redaction, write fences, compare-and-swap (CAS), symbol summaries, and preflight |
-| [docs/delegate-guide.md](docs/delegate-guide.md) | Chrome 136 CDP setup, `--ui-mode` and `--web-model` gates, acceptance, cross-review, batch queues, `--isolate`, `--detach` and `wait`, exit codes including `15`, and `selectors.toml` |
-| [docs/internal/cdp-findings.md](docs/internal/cdp-findings.md) | Internal developer reference: Chrome CDP contract and DOM selector baseline |
-| [examples/README.md](examples/README.md) | Multi-language `allowlist` variants, host-agent rules, and dispatch script templates |
-| [CHANGELOG.md](CHANGELOG.md) | Release history and version-by-version changes |
+| [docs/remote-broker-guide.md](docs/remote-broker-guide.md) | 远程 Chrome Broker 完整部署、`cloudflared` / `Caddy` 反代与开发机接入指南 |
+| [docs/remote-broker-design.md](docs/remote-broker-design.md) | Broker 架构设计、`/broker/v1/*` HTTP 协议契约与安全模型 |
+| [docs/resilience-improvement-plan.md](docs/resilience-improvement-plan.md) | 跨公网容错、停滞恢复机制与 ARM64 Ubuntu 二期迁移规划 |
+| [docs/github-ecosystem-research.md](docs/github-ecosystem-research.md) | GitHub 同类 Gemini Web 自动化项目调研与技术路线对比 |
+| [docs/reference.md](docs/reference.md) | MCP 工具、沙箱策略、退出码与配置项参考 |
 
-## Ecosystem
+---
 
-| Project | Role |
-|---|---|
-| GemLatch | Single-binary MCP gateway for local coding and multimodal Gemini Web delegation. |
-| OrchRuntime | SQLite-backed DAG scheduling for concurrent Codex and GemLatch tasks. [DicSeek/orch-runtime](https://github.com/DicSeek/orch-runtime) |
-| tracejit | Deterministic repository preflight, encrypted traces, and release compliance gates. [DicSeek/tracejit](https://github.com/DicSeek/tracejit) |
-| mergetx | Rust declaration-level three-way merges, Cargo validation, and atomic Git ref updates. [DicSeek/mergetx](https://github.com/DicSeek/mergetx) |
+## 致谢与协议
 
-## License
-
-GNU GPLv3 (`GPL-3.0-only`) — see [LICENSE](LICENSE).
-
-
-### v0.6.6 recovery and limits
-
-Isolated tasks preserve verified private binary recovery patches before cleanup and deliver the complete scoped result as one commit. A retained worktree is reported explicitly; inspect `artifact_status`, `retained_worktree` and `preservation_error` before cleanup. `/health` and `gemlatch doctor` expose interrupted rollback and managed recovery diagnostics. A pending rollback blocks other writes; retry `rollback_last` with the recorded snapshot ID to compensate first, then explicitly retry the rollback.
-
-Only one gateway may own a canonical workspace at a time, including across ports. Input, queue and persistence budgets fail with controlled errors while keeping valid stored state. See [recovery and resource limits](docs/reference.md#v066-recovery-and-resource-policy) and the [delegate guide](docs/delegate-guide.md) for deadlines, private artifact retention and recovery operations.
+- 本项目参考并衍生自 [DicSeek/gemlatch](https://github.com/DicSeek/gemlatch)。
+- 遵循 [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE) 开源发布。
