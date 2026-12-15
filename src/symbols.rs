@@ -472,8 +472,7 @@ mod multilang_tests {
         assert_eq!(py_syms[1].name, "Worker.run");
         assert!(!py_syms[2].public);
 
-        let go =
-            "type Server struct {\n}\nfunc (s *Server) Start() error {\n}\nfunc helper() {}\n";
+        let go = "type Server struct {\n}\nfunc (s *Server) Start() error {\n}\nfunc helper() {}\n";
         let go_syms = extract(Path::new("server.go"), go);
         assert_eq!(go_syms.len(), 3);
         assert!(go_syms[0].public);
