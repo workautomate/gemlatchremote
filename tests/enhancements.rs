@@ -351,9 +351,9 @@ fn default_96kib_batch_limit_has_precise_all_file_continuations() {
     assert!(!output.contains(&format!("L{}:", last + 1)));
     assert_eq!(metadata["resume"][0]["remaining_start_line"], last + 1);
     assert_eq!(metadata["resume"][0]["remaining_end_line"], 1800);
-    assert_eq!(metadata["resume"][1]["path"], "next.txt");
-    assert!(metadata["resume"][1]["last_output_line"].is_null());
-    assert_eq!(metadata["resume"][1]["remaining_end_line"], 2);
+    // Max-Min fair water-filling prevents large.txt from starving small next.txt.
+    assert!(output.contains("L1: one\n") && output.contains("L2: two\n"));
+    assert_eq!(metadata["resume"].as_array().unwrap().len(), 1);
     let resumed = tools.batch_read(BatchReadArgs {
         items: vec![item("large.txt", Some(last as usize + 1))],
     });
