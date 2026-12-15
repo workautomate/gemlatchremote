@@ -599,7 +599,7 @@ async fn shell_tool_returns_json_and_persists_audit_on_success_failure_timeout()
         (Shell::Cmd, "echo 中文正常", 10_000, Some(0), false),
         (
             Shell::PowerShell,
-            "Start-Sleep -Seconds 60",
+            "Write-Output 'start'; Start-Sleep -Seconds 60",
             1000,
             None,
             true,

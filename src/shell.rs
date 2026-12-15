@@ -135,7 +135,67 @@ pub(crate) async fn execute_configured(
     if let Some(path) = cargo_target_dir {
         invocation.env("CARGO_TARGET_DIR", strip_verbatim_prefix(path));
     }
-    process::run(invocation, timeout_ms, MAX_OUTPUT_BYTES, cancel).await
+    let mut res = process::run(invocation, timeout_ms, MAX_OUTPUT_BYTES, cancel).await?;
+    res.stdout = clean_terminal_output(&res.stdout);
+    res.stderr = clean_terminal_output(&res.stderr);
+    Ok(res)
+}
+
+/// Detect pure blocking sleep commands that waste an MCP execution slot without doing work.
+pub fn is_pure_sleep_command(command: &str) -> bool {
+    static SLEEP_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = SLEEP_RE.get_or_init(|| {
+        let pattern = concat!(
+            r"(?i)^(?:",
+            r"sleep\s+[0-9.]+[smhd]?|",
+            r"start-sleep(?:\s+-(?:s|seconds|m|milliseconds))?\s+[0-9.]+|",
+            r"timeout(?:\s+/t)?\s+[0-9]+(?:\s+/nobreak)?|",
+            r"ping\s+-[nc]\s+[0-9]+\s+(?:127\.0\.0\.1|localhost)(?:\s*>\s*(?:nul|/dev/null))?",
+            r")$",
+        );
+        regex::Regex::new(pattern).expect("valid sleep guard regex")
+    });
+    let trimmed = command.trim().trim_end_matches(';').trim();
+    !trimmed.is_empty() && re.is_match(trimmed)
+}
+
+/// Strip Windows PowerShell CLIXML noise, ANSI escape codes, and `\r` progress overwrites.
+pub fn clean_terminal_output(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    static ANSI_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static XML_TAG_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let ansi_re = ANSI_RE.get_or_init(|| {
+        regex::Regex::new(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+            .expect("valid ansi regex")
+    });
+    let xml_tag_re =
+        XML_TAG_RE.get_or_init(|| regex::Regex::new(r"<[^>]+>").expect("valid xml tag regex"));
+
+    let text = if raw.contains("#< CLIXML") && raw.contains("<Objs") {
+        let without_hdr = raw.replace("#< CLIXML", "");
+        xml_tag_re
+            .replace_all(&without_hdr, "")
+            .replace("_x000D__x000A_", "\n")
+            .replace("_x000A_", "\n")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    } else {
+        raw.to_owned()
+    };
+
+    let no_ansi = ansi_re.replace_all(&text, "");
+    let normalized = no_ansi.replace("\r\n", "\n");
+    if !normalized.contains('\r') {
+        return normalized;
+    }
+    normalized
+        .split('\n')
+        .map(|line| line.rsplit('\r').next().unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn validate_arguments(command: &str, timeout_ms: Option<u64>) -> io::Result<u64> {
@@ -433,5 +493,25 @@ mod tests {
             build_command("echo test", Shell::Cmd).unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
+    }
+
+    #[test]
+    fn pure_sleep_guard_blocks_sleep_only_commands() {
+        assert!(is_pure_sleep_command("sleep 10"));
+        assert!(is_pure_sleep_command("Start-Sleep -Seconds 5"));
+        assert!(is_pure_sleep_command("timeout /t 30 /nobreak"));
+        assert!(!is_pure_sleep_command("sleep 1 && echo done"));
+        assert!(!is_pure_sleep_command("cargo test"));
+    }
+
+    #[test]
+    fn clean_terminal_output_strips_clixml_ansi_and_cr_noise() {
+        let clixml = concat!(
+            "#< CLIXML\n",
+            "<Objs Version=\"1.1.0.1\"><S S=\"Error\">boom &amp; fail_x000D__x000A_</S></Objs>",
+        );
+        assert_eq!(clean_terminal_output(clixml).trim(), "boom & fail");
+        let ansi = "\x1b[31merror\x1b[0m: bad\n10%\r50%\r100% done";
+        assert_eq!(clean_terminal_output(ansi), "error: bad\n100% done");
     }
 }
