@@ -173,7 +173,12 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
                 "Report completion, failure, or questions for a delegated task.",
                 report_schema,
             )
-            .with_annotations(ToolAnnotations::new().read_only(false).destructive(false).idempotent(true));
+            .with_annotations(
+                ToolAnnotations::new()
+                    .read_only(false)
+                    .destructive(false)
+                    .idempotent(true),
+            );
             vec![get_tool, report_tool]
         });
         tools.extend(DELEGATE_DEFINITIONS.iter().cloned());
