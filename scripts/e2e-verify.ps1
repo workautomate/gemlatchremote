@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 [CmdletBinding()]
 param(
     [string]$Workspace = '',
@@ -409,7 +409,7 @@ Run-Case 14 'Local /abort endpoint' {
 }
 
 Write-Host ''
-Write-Host 'gemlatch — 14-item end-to-end acceptance' -ForegroundColor Cyan
+Write-Host 'gemlatch - 14-item end-to-end acceptance' -ForegroundColor Cyan
 $Results | Format-Table -Property ID, Status, Check, Detail -AutoSize -Wrap | Out-Host
 $failed = @($Results | Where-Object { $_.Status -ne 'PASS' })
 if ($failed.Count -eq 0) {

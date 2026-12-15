@@ -64,10 +64,24 @@ def main():
             (package / "scripts").mkdir()
             for file in ("start.bat", "start-delegate.bat"):
                 shutil.copy2(ROOT / "scripts" / file, package / file)
-            for file in ("start.ps1", "stop.ps1", "rotate-key.ps1", "verify-public.ps1", "start-chrome.ps1"):
+            for file in (
+                "start.ps1",
+                "stop.ps1",
+                "rotate-key.ps1",
+                "verify-public.ps1",
+                "start-chrome.ps1",
+                "start-broker.ps1",
+                "watch-gemlatch.ps1",
+                "install-windows-task.ps1",
+            ):
                 shutil.copy2(ROOT / "scripts" / file, package / "scripts" / file)
             archive = Path(shutil.make_archive(str(output / name), "zip", base, name))
         else:
+            (package / "scripts").mkdir()
+            for file in ("start-chrome.sh", "start-broker.sh"):
+                dst = package / "scripts" / file
+                shutil.copy2(ROOT / "scripts" / file, dst)
+                dst.chmod(0o755)
             archive = Path(shutil.make_archive(str(output / name), "gztar", base, name))
         unpacked = base / "unpacked"
         unpacked.mkdir()

@@ -159,6 +159,21 @@ pub(super) enum Commands {
     Research(ResearchArgs),
     /// Generate images via Gemini Web ("Create image" / Imagen) and download them locally.
     Imagine(ImagineArgs),
+    /// Launch the loopback-only Web Configuration UI (Windows & Linux, Cloudflare-first).
+    Setup(SetupArgs),
+}
+
+#[derive(Args)]
+pub(super) struct SetupArgs {
+    /// Loopback port for the local setup web UI (default 3008).
+    #[arg(long, default_value_t = 3008)]
+    pub(super) port: u16,
+    /// Do not automatically open the browser when starting the setup UI.
+    #[arg(long)]
+    pub(super) no_open: bool,
+    /// Optional default output directory for saving generated host scripts and configs.
+    #[arg(long)]
+    pub(super) output_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
