@@ -244,8 +244,15 @@ impl AgentTools {
                         .to_string()
                     })
                     .collect::<Vec<_>>();
+                let hint = if matches.is_empty() {
+                    closest_match_hint(&file.updated, &edit.old_str)
+                        .map(|h| format!("; {h}"))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 return Err(problem(format!(
-                    "{}: expected {expected} matches, actual {}; lines: [{}]{}; no files changed",
+                    "{}: expected {expected} matches, actual {}; lines: [{}]{}{hint}; no files changed",
                     file.relative,
                     matches.len(),
                     lines.join(", "),
@@ -549,5 +556,84 @@ fn compensate(files: &[PreparedFile], snapshot_id: &str, cause: ToolError) -> To
             "commit failed: {cause}; RECOVERY REQUIRED: {}; snapshot: {snapshot_id}",
             failures.join("; ")
         ))
+    }
+}
+
+/// Find the closest matching line in `content` for the first non-empty line of `needle`,
+/// returning a short diagnostic hint (`closest match near L<n> (<pct>%): <snippet>`).
+fn closest_match_hint(content: &str, needle: &str) -> Option<String> {
+    let target_line = needle.lines().map(str::trim).find(|ln| !ln.is_empty())?;
+    let target_chars: Vec<char> = target_line.chars().collect();
+    if target_chars.is_empty() {
+        return None;
+    }
+
+    let mut best_line = 0usize;
+    let mut best_score = 0.0f64;
+    let mut best_text = "";
+
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let score = line_similarity(target_line, trimmed);
+        if score > best_score {
+            best_score = score;
+            best_line = idx + 1;
+            best_text = trimmed;
+        }
+    }
+
+    if best_line == 0 || best_score < 0.35 {
+        return None;
+    }
+    let pct = (best_score * 100.0).round() as u32;
+    let snippet: String = best_text.chars().take(80).collect();
+    Some(format!("closest match near L{best_line} ({pct}%): `{snippet}`"))
+}
+
+fn line_similarity(a: &str, b: &str) -> f64 {
+    if a == b {
+        return 1.0;
+    }
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.len() < 2 || b_bytes.len() < 2 {
+        let common = a.chars().filter(|c| b.contains(*c)).count();
+        let denom = a.chars().count().max(b.chars().count()).max(1);
+        return common as f64 / denom as f64;
+    }
+    // Sørensen–Dice coefficient on UTF-8 char bigrams (fast, allocation-light, no new crates).
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    let a_bigrams: Vec<(char, char)> = a_chars.windows(2).map(|w| (w[0], w[1])).collect();
+    let mut b_bigrams: Vec<(char, char)> = b_chars.windows(2).map(|w| (w[0], w[1])).collect();
+    let mut matches = 0usize;
+    for bg in &a_bigrams {
+        if let Some(pos) = b_bigrams.iter().position(|x| x == bg) {
+            matches += 1;
+            b_bigrams.swap_remove(pos);
+        }
+    }
+    (2.0 * matches as f64) / ((a_bigrams.len() + b_chars.len().saturating_sub(1)).max(1) as f64)
+}
+
+#[cfg(test)]
+mod closest_match_tests {
+    use super::*;
+
+    #[test]
+    fn closest_match_hint_locates_near_miss_line() {
+        let content = "fn alpha() {\n    let count = 10;\n}\nfn beta() {}\n";
+        let hint = closest_match_hint(content, "    let count = 11;\n").unwrap();
+        assert!(hint.contains("L2"), "{hint}");
+        assert!(hint.contains("let count = 10;"), "{hint}");
+    }
+
+    #[test]
+    fn closest_match_hint_skips_unrelated_text() {
+        let content = "fn alpha() {}\n";
+        assert!(closest_match_hint(content, "zzzzzzzzzzzzzz").is_none());
     }
 }
