@@ -838,6 +838,6 @@ mod tests {
         let raw = "{\n  \"status\": \"ok\",\n  \"items\": [\n    1,\n    2,\n    3\n  ]\n}";
         let res = compact_command_output(raw, None, true, 300);
         assert_eq!(res.framework, "generic");
-        assert_eq!(res.summary, r#"{"status":"ok","items":[1,2,3]}"#);
+        assert_eq!(res.summary, r#"{"items":[1,2,3],"status":"ok"}"#);
     }
 }
