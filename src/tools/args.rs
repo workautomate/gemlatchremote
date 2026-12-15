@@ -108,6 +108,51 @@ pub struct ShellExecArgs {
     pub max_compact_chars: Option<usize>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobSubmitArgs {
+    /// Allowlist preset name to execute asynchronously.
+    pub preset: String,
+    pub args: Option<Vec<String>>,
+    /// Execution timeout in ms (default 300000, max 600000).
+    pub timeout_ms: Option<u64>,
+    /// Long-poll wait in seconds (0..=25) before returning current job snapshot.
+    #[serde(default)]
+    pub wait_sec: u64,
+    /// Compact verbose test/build output when job completes.
+    #[serde(default)]
+    pub compact: bool,
+    pub max_compact_chars: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobStatusArgs {
+    pub job_id: String,
+    /// Long-poll wait in seconds (0..=25) for completion.
+    #[serde(default)]
+    pub wait_sec: u64,
+    #[serde(default)]
+    pub stdout_offset: usize,
+    #[serde(default)]
+    pub stderr_offset: usize,
+    #[serde(default)]
+    pub compact: bool,
+    pub max_compact_chars: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobListArgs {
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobCancelArgs {
+    pub job_id: String,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RollbackLastArgs {

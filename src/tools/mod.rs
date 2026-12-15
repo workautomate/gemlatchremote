@@ -8,9 +8,10 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 
-use crate::exec::AllowlistExecutor;
+use crate::exec::{AllowlistExecutor, ExecStatus};
 pub use crate::git_diff::GitDiffArgs;
 use crate::guard::{ExecutionGuard, HARD_TIMEOUT_MS};
+use crate::jobs::{JobManager, JobStatus};
 use crate::redact::Redactor;
 use crate::sandbox::{ReadRoot, ReadRootSpec, SandboxPath};
 use crate::snapshot::SnapshotManager;
@@ -130,6 +131,26 @@ pub fn tool_definitions_with_options(options: ToolOptions) -> Vec<Tool> {
             definition::<RollbackLastArgs>(
                 "rollback_last",
                 "Restore the most recent recovery snapshot or a specified snapshot_id, restoring modified files' contents and permissions and removing files created by that patch. The previous compiler check becomes stale.",
+                false,
+            ),
+            definition::<JobSubmitArgs>(
+                "job_submit",
+                "Submit an allowlist preset as an async background job (up to 600s); pass wait_sec (0-25) to long-poll for completion.",
+                false,
+            ),
+            definition::<JobStatusArgs>(
+                "job_status",
+                "Poll an async job's status and incremental stdout/stderr with wait_sec (0-25) long-polling and optional compact output.",
+                true,
+            ),
+            definition::<JobListArgs>(
+                "job_list",
+                "List recent asynchronous background jobs in this gateway.",
+                true,
+            ),
+            definition::<JobCancelArgs>(
+                "job_cancel",
+                "Cancel a running asynchronous background job by job_id.",
                 false,
             ),
         ]
@@ -382,7 +403,13 @@ impl McpServer {
         let is_shell = request.name == "shell_exec";
         let uses_json = matches!(
             request.name.as_ref(),
-            "shell_exec" | "get_pending_task" | "report_task_done"
+            "shell_exec"
+                | "get_pending_task"
+                | "report_task_done"
+                | "job_submit"
+                | "job_status"
+                | "job_list"
+                | "job_cancel"
         );
         let timeout_ms = if is_shell {
             // The process deadline starts after acquiring the mutation lock.
@@ -395,6 +422,8 @@ impl McpServer {
                 .unwrap_or(60_000)
                 .min(300_000)
                 .saturating_add(5_000)
+        } else if matches!(request.name.as_ref(), "job_submit" | "job_status") {
+            30_000
         } else if request.name == "report_task_done" {
             let parsed = request.arguments.clone().and_then(|a| {
                 serde_json::from_value::<ReportTaskDoneArgs>(serde_json::Value::Object(a)).ok()
@@ -542,6 +571,56 @@ fn arguments<A: DeserializeOwned>(arguments: Option<JsonObject>) -> Result<A, Mc
         .map_err(|error| McpError::invalid_params(error.to_string(), None))
 }
 
+async fn job_submit_inner(core: Arc<AgentTools>, args: JobSubmitArgs) -> String {
+    let extra = args.args.unwrap_or_default();
+    let timeout_ms = args.timeout_ms.map(|ms| ms.clamp(1_000, 600_000));
+    let cancel = CancellationToken::new();
+    let (job_id, _) = core.jobs.register(args.preset.clone(), cancel.clone());
+    let bg_core = core.clone();
+    let bg_id = job_id.clone();
+    let preset = args.preset.clone();
+    tokio::spawn(async move {
+        let res = bg_core
+            .executor
+            .execute(&preset, &extra, timeout_ms, cancel)
+            .await;
+        match res {
+            Ok(exec) => {
+                let status = match exec.status {
+                    ExecStatus::Pass => JobStatus::Completed,
+                    ExecStatus::Fail => JobStatus::Failed,
+                    ExecStatus::Cancelled => JobStatus::Cancelled,
+                    ExecStatus::TimedOut => JobStatus::TimedOut,
+                };
+                bg_core.jobs.finish(
+                    &bg_id,
+                    status,
+                    exec.exit_code,
+                    exec.output,
+                    String::new(),
+                    exec.redacted,
+                );
+            }
+            Err(err) => {
+                let msg = bg_core
+                    .redactor
+                    .redact(crate::redact::TextKind::Output, &err.to_string());
+                bg_core
+                    .jobs
+                    .finish(&bg_id, JobStatus::Failed, None, String::new(), msg, 0);
+            }
+        }
+    });
+    let max_chars = args.max_compact_chars.unwrap_or(4000);
+    core.jobs
+        .wait_and_snapshot(&job_id, args.wait_sec, 0, 0, args.compact, max_chars)
+        .await
+        .map_or_else(
+            || serde_json::json!({ "job_id": job_id, "status": "running" }).to_string(),
+            |val| val.to_string(),
+        )
+}
+
 async fn dispatch_tool(
     core: Arc<AgentTools>,
     request: CallToolRequestParams,
@@ -574,6 +653,10 @@ async fn dispatch_tool(
             core.bounded_mutation_text(core.scoped_exec_inner(arguments(args)?, cancel).await),
         ),
         "rollback_last" => ToolOutput::text(core.rollback_last(arguments(args)?).await),
+        "job_submit" => ToolOutput::json(job_submit_inner(core, arguments(args)?).await),
+        "job_status" => ToolOutput::json(core.job_status_inner(arguments(args)?).await),
+        "job_list" => ToolOutput::json(core.job_list_inner(arguments(args)?)),
+        "job_cancel" => ToolOutput::json(core.job_cancel_inner(arguments(args)?)),
         "get_pending_task" => ToolOutput::json(core.get_pending_task(arguments(args)?)),
         "report_task_done" => {
             ToolOutput::json(core.report_task_done(arguments(args)?, cancel).await)
@@ -679,6 +762,7 @@ pub struct AgentTools {
     isolation_branch: Option<String>,
     cargo_target_dir: Option<PathBuf>,
     retired: std::sync::atomic::AtomicBool,
+    jobs: Arc<JobManager>,
 }
 
 impl AgentTools {
@@ -756,7 +840,40 @@ impl AgentTools {
             isolation_branch: None,
             cargo_target_dir: None,
             retired: std::sync::atomic::AtomicBool::new(false),
+            jobs: Arc::new(JobManager::new()),
         })
+    }
+
+    async fn job_status_inner(&self, args: JobStatusArgs) -> String {
+        let max_chars = args.max_compact_chars.unwrap_or(4000);
+        match self
+            .jobs
+            .wait_and_snapshot(
+                &args.job_id,
+                args.wait_sec,
+                args.stdout_offset,
+                args.stderr_offset,
+                args.compact,
+                max_chars,
+            )
+            .await
+        {
+            Some(val) => val.to_string(),
+            None => serde_json::json!({ "error": format!("unknown job_id: {}", args.job_id) })
+                .to_string(),
+        }
+    }
+
+    fn job_list_inner(&self, args: JobListArgs) -> String {
+        self.jobs.list(args.limit.unwrap_or(20)).to_string()
+    }
+
+    fn job_cancel_inner(&self, args: JobCancelArgs) -> String {
+        match self.jobs.cancel(&args.job_id) {
+            Some(val) => val.to_string(),
+            None => serde_json::json!({ "error": format!("unknown job_id: {}", args.job_id) })
+                .to_string(),
+        }
     }
 
     pub fn is_unrestricted(&self) -> bool {

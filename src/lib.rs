@@ -9,6 +9,7 @@ pub mod gemini_dom;
 pub mod git_diff;
 pub mod guard;
 pub mod install_rule;
+pub mod jobs;
 pub mod local_http;
 mod preflight;
 pub mod process;
