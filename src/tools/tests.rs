@@ -258,10 +258,20 @@ mod mcp_tests {
         );
         assert!(full.get_tool("shell_exec").is_some());
 
-        for (index, tool) in full_defs.iter().enumerate() {
+        for tool in &full_defs {
             let wire = serde_json::to_value(tool).unwrap();
-            assert_eq!(wire["annotations"]["readOnlyHint"], index < 5);
-            assert_eq!(wire["annotations"]["destructiveHint"], index >= 5);
+            let is_ro = matches!(
+                tool.name.as_ref(),
+                "workspace_snapshot"
+                    | "code_outline"
+                    | "code_search"
+                    | "batch_read"
+                    | "git_diff"
+                    | "job_status"
+                    | "job_list"
+            );
+            assert_eq!(wire["annotations"]["readOnlyHint"], is_ro);
+            assert_eq!(wire["annotations"]["destructiveHint"], !is_ro);
             assert_eq!(wire["inputSchema"]["type"], "object");
             assert_eq!(wire["inputSchema"]["additionalProperties"], false);
         }
