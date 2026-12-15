@@ -103,7 +103,7 @@ struct ImagineResult {
 enum SessionHandle {
     Local {
         cdp: CdpClient,
-        selectors: DomSelectors,
+        selectors: Box<DomSelectors>,
         cdp_port: u16,
         target_id: String,
     },
@@ -409,7 +409,7 @@ async fn open_web_tool_session(
     Ok((
         SessionHandle::Local {
             cdp,
-            selectors,
+            selectors: Box::new(selectors),
             cdp_port,
             target_id: target.id,
         },
