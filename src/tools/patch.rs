@@ -590,7 +590,9 @@ fn closest_match_hint(content: &str, needle: &str) -> Option<String> {
     }
     let pct = (best_score * 100.0).round() as u32;
     let snippet: String = best_text.chars().take(80).collect();
-    Some(format!("closest match near L{best_line} ({pct}%): `{snippet}`"))
+    Some(format!(
+        "closest match near L{best_line} ({pct}%): `{snippet}`"
+    ))
 }
 
 fn line_similarity(a: &str, b: &str) -> f64 {
