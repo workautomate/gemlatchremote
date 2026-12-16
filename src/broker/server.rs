@@ -2208,10 +2208,12 @@ mod tests {
         ));
 
         // Wait until broker health reports pc-e2e connected.
+        // Note: `handle_health` probes `cdp_port: 1` with a 2s timeout, which on Windows
+        // takes ~2s to refuse, so the client timeout must exceed 2s.
         let client = BrokerClient::new(&broker_addr.to_string(), token).unwrap();
         let mut connected = false;
-        for _ in 0..40 {
-            if let Ok(h) = client.health(Duration::from_secs(2)).await
+        for _ in 0..20 {
+            if let Ok(h) = client.health(Duration::from_secs(5)).await
                 && h.connected_agents.iter().any(|a| a.client_id == "pc-e2e")
             {
                 connected = true;
