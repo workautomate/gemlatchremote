@@ -53,6 +53,7 @@ struct UserConfig {
     cf_access_client_id: Option<String>,
     cf_access_client_secret: Option<String>,
     client_id: Option<String>,
+    connect_broker: Option<bool>,
     log_level: Option<String>,
     log_file: Option<std::path::PathBuf>,
     log_max_mb: Option<u64>,
@@ -329,6 +330,7 @@ async fn run(cli: Cli) -> AppResult<()> {
     let tools = tools
         .with_shell_exec(allow_shell_exec)
         .with_read_image(allow_read_image)
+        .with_snapshot_retention_hours(cli.snapshot_retention_hours)
         .with_delegate(enable_delegate)?;
     let tool_options = ToolOptions {
         allow_shell_exec,
@@ -375,7 +377,9 @@ async fn run(cli: Cli) -> AppResult<()> {
         unrestricted_fs,
         protected_paths,
         cli_read_roots,
+        dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
         allow_broad_read_root: cli.allow_broad_read_root,
+        snapshot_retention_hours: cli.snapshot_retention_hours,
         no_redact: cli.no_redact,
         redaction_key: Some(key.as_str().to_owned()),
         runtime,
@@ -385,8 +389,9 @@ async fn run(cli: Cli) -> AppResult<()> {
     manager.monitor_managed_tasks(guard.clone(), shutdown.clone());
     let local_mcp_key = key.as_str().to_owned();
     let router = app(server, manager, key, address.port(), shutdown.clone());
-    let reverse_tunnel_summary = if cli.connect_broker {
-        let user_cfg = load_user_config();
+    let user_cfg = load_user_config();
+    let connect_broker = cli.connect_broker || user_cfg.connect_broker.unwrap_or(false);
+    let reverse_tunnel_summary = if connect_broker {
         let broker_token =
             resolve_broker_token(cli.broker_token, cli.broker_token_file, &user_cfg).ok_or_else(
                 || {

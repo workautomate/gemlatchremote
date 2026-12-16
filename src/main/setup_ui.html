@@ -310,6 +310,15 @@
         </div>
 
         <div class="field">
+          <label for="h_hub_mcp_key">Reverse MCP Hub 密钥（独立 43 字符 hub_mcp_key，仅用于 Gemini Web 回调）</label>
+          <div class="row">
+            <input id="h_hub_mcp_key" class="grow" type="text" placeholder="留空将由 gemlatch broker 首次启动自动生成 hub-mcp.key" oninput="renderAll()" />
+            <button type="button" onclick="generateHubMcpKey()">生成 Hub 密钥</button>
+          </div>
+          <div class="hint">与 Broker Token 双密钥隔离：开发机不保存此密钥，仅用于拼接唯一固定的 <code>@gemlatch</code> MCP URL。</div>
+        </div>
+
+        <div class="field">
           <label for="h_gemlatch_bin" data-i18n="lbl_gemlatch_bin">gemlatch 可执行文件路径</label>
           <input id="h_gemlatch_bin" type="text" oninput="renderAll()" />
         </div>
@@ -323,6 +332,10 @@
           <div class="field grow">
             <label for="h_token_file" data-i18n="lbl_token_file">Token 文件路径</label>
             <input id="h_token_file" type="text" oninput="renderAll()" />
+          </div>
+          <div class="field grow">
+            <label for="h_hub_mcp_key_file">Hub MCP Key 文件路径</label>
+            <input id="h_hub_mcp_key_file" type="text" oninput="renderAll()" />
           </div>
           <div class="field grow">
             <label for="h_state_dir" data-i18n="lbl_state_dir">状态目录 (state_dir)</label>
@@ -448,6 +461,13 @@
       <pre class="code" id="artifactCode"></pre>
       <div id="hostSaveResult" class="status-box hidden"></div>
 
+      <h3>Gemini Web 唯一固定 <code>@gemlatch</code> MCP URL（Reverse MCP Hub）</h3>
+      <div class="row">
+        <input id="hubMcpUrlPreview" class="grow" type="text" readonly placeholder="请先填写或点击「生成 Hub 密钥」生成独立 hub_mcp_key" />
+        <button class="primary" onclick="copyText(val('hubMcpUrlPreview'))">复制 @gemlatch URL</button>
+      </div>
+      <div class="hint" id="hubMcpByClientHint">多开发机并发时也可按设备前缀路由：<code>&lt;broker_url&gt;/mcp/by-client/&lt;client_id&gt;/&lt;hub_mcp_key&gt;</code>。</div>
+
       <h3>跨机一键配对命令（复制到 Windows / ARM64 Linux 开发机执行）</h3>
       <div class="row">
         <input id="pairingCmdPreview" class="grow" type="text" readonly placeholder="请先填写或点击「一键生成密钥」生成 Broker Token" />
@@ -508,6 +528,9 @@
             <label for="w_mention">mention（默认 @mention）</label>
             <input id="w_mention" type="text" placeholder="@Gembridge" oninput="renderWorkstation()" />
           </div>
+        </div>
+        <div class="field">
+          <label><input id="w_connect_broker" type="checkbox" checked onchange="renderWorkstation()" /> 启用 Reverse MCP Hub 反向隧道（<code>connect_broker = true</code>，开发机免公网隧道）</label>
         </div>
         <div class="row">
           <button class="primary" onclick="testBrokerConn()" data-i18n="btn_test_broker">测试 Broker 连通性</button>
@@ -692,6 +715,7 @@ function applyOsDefaults(os) {
     document.getElementById("h_gemlatch_bin").value = (detected && detected.os === "windows" && detected.exe_path) || "C:\\gemlatch\\gemlatch.exe";
     document.getElementById("h_profile_dir").value = (detected && detected.os === "windows" && detected.default_profile_dir) || "%LOCALAPPDATA%\\gemlatch-chrome-profile";
     document.getElementById("h_token_file").value = ".runtime\\broker.token";
+    document.getElementById("h_hub_mcp_key_file").value = ".runtime\\hub-mcp.key";
     document.getElementById("h_state_dir").value = ".runtime\\broker";
     document.getElementById("h_log_dir").value = (detected && detected.os === "windows" && detected.default_log_dir) || "%LOCALAPPDATA%\\gemlatch\\logs";
     document.getElementById("cf_token_file").value = ".runtime\\cloudflared.token";
@@ -700,6 +724,7 @@ function applyOsDefaults(os) {
     document.getElementById("h_gemlatch_bin").value = (detected && detected.os !== "windows" && detected.exe_path) || "/usr/local/bin/gemlatch";
     document.getElementById("h_profile_dir").value = (detected && detected.os !== "windows" && detected.default_profile_dir) || "$HOME/.gemlatch-chrome-profile";
     document.getElementById("h_token_file").value = "$HOME/.local/share/gemlatch/broker.token";
+    document.getElementById("h_hub_mcp_key_file").value = "$HOME/.local/share/gemlatch/hub-mcp.key";
     document.getElementById("h_state_dir").value = "$HOME/.local/share/gemlatch/broker";
     document.getElementById("h_log_dir").value = (detected && detected.os !== "windows" && detected.default_log_dir) || "$HOME/.local/share/gemlatch/logs";
     document.getElementById("cf_token_file").value = "$HOME/.config/gemlatch/cloudflared.token";
@@ -746,9 +771,11 @@ function buildHostArtifacts() {
   const maxConc = parseInt(val("h_max_conc") || "1", 10);
   const ttl = parseInt(val("h_ttl") || "600", 10);
   const brokerToken = val("h_token");
+  const hubMcpKey = val("h_hub_mcp_key");
   const binPath = val("h_gemlatch_bin") || (hostOs === "windows" ? "gemlatch.exe" : "gemlatch");
   const profileDir = val("h_profile_dir");
   const tokenFile = val("h_token_file");
+  const hubMcpKeyFile = val("h_hub_mcp_key_file");
   const stateDir = val("h_state_dir");
   const logLevel = val("h_log_level") || "debug";
   const logMaxMb = parseInt(val("h_log_max_mb") || "10", 10);
@@ -775,6 +802,7 @@ function buildHostArtifacts() {
     `bind = ${JSON.stringify(bindAddr)}`,
     `cdp_port = ${cdpPort}`,
     `token_file = ${JSON.stringify(tokenFile)}`,
+    ...(hubMcpKeyFile ? [`hub_mcp_key_file = ${JSON.stringify(hubMcpKeyFile)}`] : []),
     `state_dir = ${JSON.stringify(stateDir)}`,
     `max_concurrency = ${maxConc}`,
     `default_ttl_sec = ${ttl}`,
@@ -924,17 +952,34 @@ function buildHostArtifacts() {
   if (cfAccessId) wsLines.push(`cf_access_client_id = ${JSON.stringify(cfAccessId)}`);
   if (cfAccessSecret) wsLines.push(`cf_access_client_secret = ${JSON.stringify(cfAccessSecret)}`);
   wsLines.push(`client_id = "dev-workstation-01"`);
+  wsLines.push(`connect_broker = true`);
   wsLines.push(`log_level = "${logLevel}"`);
   wsLines.push(`log_max_mb = ${logMaxMb}`);
   list.push({ name: "workstation-config.toml", label: "配套开发机 config.toml", content: wsLines.join("\n"), secret: Boolean(brokerToken || cfAccessSecret), executable: false });
+  if (hubMcpKey) {
+    list.push({ name: "hub-mcp.key", label: "Reverse MCP Hub 密钥 (hub-mcp.key)", content: hubMcpKey + "\n", secret: true, executable: false });
+  }
+
+  const hubUrlInput = document.getElementById("hubMcpUrlPreview");
+  const hubByClientHint = document.getElementById("hubMcpByClientHint");
+  const hubMcpUrl = hubMcpKey ? `${primaryUrl}/mcp/${hubMcpKey}` : "";
+  if (hubUrlInput) {
+    hubUrlInput.value = hubMcpUrl;
+  }
+  if (hubByClientHint) {
+    hubByClientHint.innerHTML = hubMcpKey
+      ? `多开发机并发按设备前缀路由：<code>${primaryUrl}/mcp/by-client/&lt;client_id&gt;/${hubMcpKey}</code>`
+      : `多开发机并发时也可按设备前缀路由：<code>${primaryUrl}/mcp/by-client/&lt;client_id&gt;/&lt;hub_mcp_key&gt;</code>。`;
+  }
 
   const pairingInput = document.getElementById("pairingCmdPreview");
   if (pairingInput) {
     if (brokerToken) {
-      const bundleObj = { broker_url: primaryUrl, broker_token: brokerToken, log_level: logLevel, log_max_mb: logMaxMb };
+      const bundleObj = { broker_url: primaryUrl, broker_token: brokerToken, connect_broker: true, log_level: logLevel, log_max_mb: logMaxMb };
       if (fallbackUrl) bundleObj.broker_fallback_url = fallbackUrl;
       if (cfAccessId) bundleObj.cf_access_client_id = cfAccessId;
       if (cfAccessSecret) bundleObj.cf_access_client_secret = cfAccessSecret;
+      if (hubMcpUrl) bundleObj.hub_mcp_url = hubMcpUrl;
       const bytes = new TextEncoder().encode(JSON.stringify(bundleObj));
       let binStr = "";
       bytes.forEach(b => { binStr += String.fromCharCode(b); });
@@ -980,6 +1025,8 @@ function renderWorkstation() {
   strField("cf_access_client_id", "w_cf_access_id");
   strField("cf_access_client_secret", "w_cf_access_secret");
   strField("client_id", "w_client_id");
+  const connectBrokerEl = document.getElementById("w_connect_broker");
+  if (connectBrokerEl && connectBrokerEl.checked) lines.push("connect_broker = true");
   strField("mention", "w_mention");
   strField("ui_mode", "w_ui_mode");
   strField("web_model", "w_web_model");
@@ -1072,6 +1119,9 @@ async function detectEnv() {
       setIf("w_cf_access_id", c.cf_access_client_id);
       setIf("w_cf_access_secret", c.cf_access_client_secret);
       setIf("w_client_id", c.client_id);
+      if (typeof c.connect_broker === "boolean") {
+        document.getElementById("w_connect_broker").checked = c.connect_broker;
+      }
       setIf("w_mention", c.mention);
       setIf("w_ui_mode", c.ui_mode);
       setIf("w_web_model", c.web_model);
@@ -1106,6 +1156,22 @@ async function generateBrokerToken() {
     document.getElementById("h_token").value = b64;
     renderAll();
     toast("已生成 256-bit Broker Token (浏览器本地)");
+  }
+}
+
+async function generateHubMcpKey() {
+  try {
+    const res = await apiPost("/api/generate-token", { save: false });
+    document.getElementById("h_hub_mcp_key").value = res.token;
+    renderAll();
+    toast("已生成 256-bit Reverse MCP Hub 密钥");
+  } catch (_) {
+    const arr = new Uint8Array(32);
+    crypto.getRandomValues(arr);
+    const b64 = btoa(String.fromCharCode(...arr)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    document.getElementById("h_hub_mcp_key").value = b64;
+    renderAll();
+    toast("已生成 256-bit Reverse MCP Hub 密钥 (浏览器本地)");
   }
 }
 
@@ -1178,7 +1244,7 @@ async function testBrokerConn() {
       cf_access_client_secret: val("w_cf_access_secret") || null
     });
     box.textContent = res.ok
-      ? `连接成功！版本: ${res.health.version} | CDP: ${res.health.cdp_reachable ? "可达" : "不可达"} (端口 ${res.health.cdp_port}) | 活跃会话: ${(res.health.active_sessions || []).length}`
+      ? `连接成功！版本: ${res.health.version} | CDP: ${res.health.cdp_reachable ? "可达" : "不可达"} (端口 ${res.health.cdp_port}) | 活跃会话: ${(res.health.active_sessions || []).length} | 在线开发机: ${(res.health.connected_agents || []).length}`
       : `连接失败：${res.error}`;
   } catch (e) {
     box.textContent = "测试失败：" + e.message;
@@ -1197,6 +1263,7 @@ async function saveWorkstationConfig() {
       cf_access_client_id: val("w_cf_access_id") || null,
       cf_access_client_secret: val("w_cf_access_secret") || null,
       client_id: val("w_client_id") || null,
+      connect_broker: Boolean(document.getElementById("w_connect_broker").checked),
       mention: val("w_mention") || null,
       ui_mode: val("w_ui_mode") || null,
       web_model: val("w_web_model") || null,

@@ -170,7 +170,9 @@ async fn http_auth_body_limit_and_local_isolation_enforce_policies() {
         unrestricted_fs: false,
         protected_paths: protected,
         cli_read_roots: Vec::new(),
+        dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
         allow_broad_read_root: false,
+        snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
         no_redact: false,
         redaction_key: None,
         runtime: None,
@@ -369,7 +371,9 @@ async fn workspace_hot_switch_preserves_cli_read_roots_and_read_image_flags() {
         unrestricted_fs: false,
         protected_paths: protected,
         cli_read_roots,
+        dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
         allow_broad_read_root: false,
+        snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
         no_redact: false,
         redaction_key: None,
         runtime: None,
@@ -379,4 +383,81 @@ async fn workspace_hot_switch_preserves_cli_read_roots_and_read_image_flags() {
     let switched = manager.current_tools();
     assert!(switched.allow_read_image());
     assert_eq!(switched.read_root_aliases(), vec!["@shots"]);
+}
+
+#[tokio::test]
+async fn dynamic_read_roots_mount_and_unmount_work_and_reject_invalid_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let extra_dir = temp.path().join("refs");
+    let static_dir = temp.path().join("static_shots");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&extra_dir).unwrap();
+    fs::create_dir_all(&static_dir).unwrap();
+    let allowlist = temp.path().join("allowlist.toml");
+    let key_file = temp.path().join("secret.key");
+    fs::write(&allowlist, "commands = []\n").unwrap();
+    fs::write(&key_file, "dummy\n").unwrap();
+    let protected = vec![allowlist.clone(), key_file.clone()];
+    let cli_read_roots = vec![gemlatch::sandbox::ReadRootSpec {
+        alias: Some("shots".to_owned()),
+        path: static_dir,
+    }];
+    let tools = AgentTools::new_with_read_options(
+        &root,
+        &allowlist,
+        false,
+        protected.clone(),
+        cli_read_roots.clone(),
+        false,
+    )
+    .unwrap()
+    .with_read_image(true);
+    let shared = Arc::new(std::sync::RwLock::new(Arc::new(tools)));
+    let manager = WorkspaceManager {
+        workspace_lock: std::sync::Mutex::new(std::collections::HashMap::new()),
+        current: shared,
+        switch_lock: tokio::sync::Mutex::new(()),
+        allowlist_path: allowlist,
+        key_file_path: key_file,
+        allow_shell_exec: false,
+        enable_delegate: false,
+        allow_read_image: true,
+        unrestricted_fs: false,
+        protected_paths: protected,
+        cli_read_roots,
+        dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
+        allow_broad_read_root: false,
+        snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
+        no_redact: false,
+        redaction_key: None,
+        runtime: None,
+    };
+
+    // Mounting a nonexistent directory fails closed with 400.
+    let err = manager
+        .add_read_root(temp.path().join("missing").to_str().unwrap(), Some("bad".into()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);
+
+    // Mounting a valid directory succeeds and becomes visible in read_roots.
+    let mounted = manager
+        .add_read_root(extra_dir.to_str().unwrap(), Some("docs".into()))
+        .await
+        .unwrap();
+    assert_eq!(mounted["mounted"]["alias"], "docs");
+    assert_eq!(
+        manager.current_tools().read_root_aliases(),
+        vec!["@shots", "@docs"]
+    );
+
+    // Static CLI root cannot be unmounted dynamically (409 Conflict).
+    let static_err = manager.remove_read_root("shots").await.unwrap_err();
+    assert_eq!(static_err.0, axum::http::StatusCode::CONFLICT);
+
+    // Dynamic root can be unmounted cleanly.
+    let removed = manager.remove_read_root("docs").await.unwrap();
+    assert_eq!(removed["removed_alias"], "docs");
+    assert_eq!(manager.current_tools().read_root_aliases(), vec!["@shots"]);
 }

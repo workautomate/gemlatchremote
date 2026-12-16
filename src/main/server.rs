@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use gemlatch::exec::AllowlistExecutor;
 use gemlatch::runtime_state::RuntimeState;
@@ -61,6 +61,13 @@ struct LocalLogLevelRequest {
     level: String,
 }
 
+#[derive(serde::Deserialize)]
+struct MountReadRootRequest {
+    path: String,
+    #[serde(default)]
+    alias: Option<String>,
+}
+
 pub(super) struct WorkspaceManager {
     pub(super) workspace_lock: std::sync::Mutex<
         std::collections::HashMap<PathBuf, gemlatch::runtime_state::WorkspaceLock>,
@@ -75,7 +82,9 @@ pub(super) struct WorkspaceManager {
     pub(super) unrestricted_fs: bool,
     pub(super) protected_paths: Vec<PathBuf>,
     pub(super) cli_read_roots: Vec<ReadRootSpec>,
+    pub(super) dynamic_read_roots: std::sync::Mutex<Vec<ReadRootSpec>>,
     pub(super) allow_broad_read_root: bool,
+    pub(super) snapshot_retention_hours: u64,
     pub(super) no_redact: bool,
     pub(super) runtime: Option<Arc<RuntimeState>>,
     pub(super) redaction_key: Option<String>,
@@ -109,16 +118,32 @@ impl WorkspaceManager {
     }
 
     pub(super) fn build_tools(&self, root: &Path) -> super::AppResult<AgentTools> {
+        let dynamic = self
+            .dynamic_read_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.build_tools_with_dynamic_read_roots(root, &dynamic)
+    }
+
+    fn build_tools_with_dynamic_read_roots(
+        &self,
+        root: &Path,
+        dynamic_read_roots: &[ReadRootSpec],
+    ) -> super::AppResult<AgentTools> {
+        let mut combined_read_roots = self.cli_read_roots.clone();
+        combined_read_roots.extend(dynamic_read_roots.iter().cloned());
         let tools = AgentTools::new_with_read_options(
             root,
             &self.allowlist_path,
             self.unrestricted_fs,
             self.protected_paths.clone(),
-            self.cli_read_roots.clone(),
+            combined_read_roots,
             self.allow_broad_read_root,
         )?
         .with_shell_exec(self.allow_shell_exec)
         .with_read_image(self.allow_read_image)
+        .with_snapshot_retention_hours(self.snapshot_retention_hours)
         .with_redaction(self.no_redact, self.redaction_key.as_deref())?;
         if self.runtime.is_some()
             && let Some(bus) = self.current_tools().task_bus()
@@ -127,6 +152,200 @@ impl WorkspaceManager {
         } else {
             tools.with_delegate(self.enable_delegate)
         }
+    }
+
+    fn format_read_roots(tools: &AgentTools) -> Vec<Value> {
+        tools
+            .read_roots()
+            .iter()
+            .map(|rr| {
+                json!({
+                    "alias": rr.alias,
+                    "root": strip_verbatim_prefix(&rr.root).display().to_string(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) async fn add_read_root(
+        &self,
+        path: &str,
+        alias: Option<String>,
+    ) -> Result<Value, (StatusCode, Json<Value>)> {
+        let _switch_guard = self.switch_lock.lock().await;
+        let current = self.current_tools();
+        if let Some(bus) = current.task_bus()
+            && bus.in_flight_calls() > 0
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workspace_busy",
+                    "message": "cannot modify read-roots while MCP tool calls are in flight",
+                })),
+            ));
+        }
+        let Ok(_mutation_guard) = current.mutation_lock().try_lock() else {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workspace_busy",
+                    "message": "cannot modify read-roots while a tool operation is running",
+                })),
+            ));
+        };
+        let trimmed_path = path.trim();
+        if trimmed_path.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_read_root",
+                    "message": "path must not be empty",
+                })),
+            ));
+        }
+        let cleaned_alias = alias
+            .map(|s| s.trim().trim_start_matches('@').to_owned())
+            .filter(|s| !s.is_empty());
+        let candidate_spec = ReadRootSpec {
+            alias: cleaned_alias,
+            path: PathBuf::from(trimmed_path),
+        };
+        let mut candidate_dynamic = self
+            .dynamic_read_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        candidate_dynamic.push(candidate_spec.clone());
+        let next_tools = self
+            .build_tools_with_dynamic_read_roots(current.root(), &candidate_dynamic)
+            .map_err(|error| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "error": "invalid_read_root",
+                        "message": error.to_string(),
+                    })),
+                )
+            })?;
+        // Resolve the effective alias assigned by SandboxPath so DELETE /local/read-roots/{alias}
+        // can reliably identify this dynamic mount even when `alias` was omitted.
+        let mounted_rr = next_tools
+            .read_roots()
+            .last()
+            .cloned()
+            .ok_or_else(|| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "read_root_mount_failed",
+                        "message": "mounted read root missing from resolved sandbox",
+                    })),
+                )
+            })?;
+        if let Some(last) = candidate_dynamic.last_mut() {
+            last.alias = Some(mounted_rr.alias.clone());
+            last.path = mounted_rr.root.clone();
+        }
+        *self
+            .dynamic_read_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = candidate_dynamic;
+        let read_roots_json = Self::format_read_roots(&next_tools);
+        self.replace_tools(next_tools);
+        Ok(json!({
+            "status": "ok",
+            "mounted": {
+                "alias": mounted_rr.alias,
+                "root": strip_verbatim_prefix(&mounted_rr.root).display().to_string(),
+            },
+            "read_roots": read_roots_json,
+        }))
+    }
+
+    pub(super) async fn remove_read_root(
+        &self,
+        raw_alias: &str,
+    ) -> Result<Value, (StatusCode, Json<Value>)> {
+        let _switch_guard = self.switch_lock.lock().await;
+        let current = self.current_tools();
+        if let Some(bus) = current.task_bus()
+            && bus.in_flight_calls() > 0
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workspace_busy",
+                    "message": "cannot modify read-roots while MCP tool calls are in flight",
+                })),
+            ));
+        }
+        let Ok(_mutation_guard) = current.mutation_lock().try_lock() else {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "workspace_busy",
+                    "message": "cannot modify read-roots while a tool operation is running",
+                })),
+            ));
+        };
+        let target = raw_alias.trim().trim_start_matches('@');
+        if target.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "invalid_alias",
+                    "message": "alias must not be empty",
+                })),
+            ));
+        }
+        let mut candidate_dynamic = self
+            .dynamic_read_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let before = candidate_dynamic.len();
+        candidate_dynamic.retain(|spec| spec.alias.as_deref() != Some(target));
+        if candidate_dynamic.len() == before {
+            if current.read_roots().iter().any(|rr| rr.alias == target) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "static_read_root",
+                        "message": format!("read root '@{target}' is configured via CLI or allowlist and cannot be unmounted dynamically"),
+                    })),
+                ));
+            }
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "error": "read_root_not_found",
+                    "message": format!("dynamic read root '@{target}' not found"),
+                })),
+            ));
+        }
+        let next_tools = self
+            .build_tools_with_dynamic_read_roots(current.root(), &candidate_dynamic)
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error": "read_root_unmount_failed",
+                        "message": error.to_string(),
+                    })),
+                )
+            })?;
+        *self
+            .dynamic_read_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = candidate_dynamic;
+        let read_roots_json = Self::format_read_roots(&next_tools);
+        self.replace_tools(next_tools);
+        Ok(json!({
+            "status": "ok",
+            "removed_alias": target,
+            "read_roots": read_roots_json,
+        }))
     }
 
     pub(super) async fn switch_root(
@@ -501,6 +720,7 @@ pub(super) fn app_with_max_mcp_body(
                     "unrestricted_fs": unrestricted_fs,
                     "read_roots": read_roots,
                     "protected_paths": protected_paths,
+                    "snapshot_retention_hours": tools.snapshot_retention_hours(),
                     "redaction": tools.redaction_config(),
                     "redaction_key_file": state.manager.redaction_key.as_ref().map(|_| &state.manager.key_file_path),
                 }))
@@ -511,6 +731,32 @@ pub(super) fn app_with_max_mcp_body(
                         Ok(payload) => Ok(Json(payload)),
                         Err(err) => Err(err),
                     }
+                },
+            ),
+        )
+        .route(
+            "/local/read-roots",
+            get(|State(state): State<LocalAppState>| async move {
+                let tools = state.manager.current_tools();
+                Json(json!({
+                    "read_roots": WorkspaceManager::format_read_roots(&tools),
+                }))
+            })
+            .post(
+                |State(state): State<LocalAppState>, Json(req): Json<MountReadRootRequest>| async move {
+                    state
+                        .manager
+                        .add_read_root(&req.path, req.alias)
+                        .await
+                        .map(Json)
+                },
+            ),
+        )
+        .route(
+            "/local/read-roots/{alias}",
+            delete(
+                |State(state): State<LocalAppState>, AxumPath(alias): AxumPath<String>| async move {
+                    state.manager.remove_read_root(&alias).await.map(Json)
                 },
             ),
         )

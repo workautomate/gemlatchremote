@@ -90,6 +90,10 @@ pub(super) struct PairingBundle {
     pub(super) log_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_max_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) connect_broker: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hub_mcp_url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -101,6 +105,8 @@ pub(super) struct WorkstationConfigPayload {
     pub(super) cf_access_client_id: Option<String>,
     pub(super) cf_access_client_secret: Option<String>,
     pub(super) client_id: Option<String>,
+    #[serde(default)]
+    pub(super) connect_broker: Option<bool>,
     pub(super) mention: Option<String>,
     pub(super) ui_mode: Option<String>,
     pub(super) web_model: Option<String>,
@@ -400,6 +406,9 @@ fn render_workstation_toml(payload: &WorkstationConfigPayload) -> Result<String,
         payload.cf_access_client_secret.as_deref(),
     );
     push_str(&mut lines, "client_id", payload.client_id.as_deref());
+    if let Some(connect_broker) = payload.connect_broker {
+        lines.push(format!("connect_broker = {connect_broker}"));
+    }
     push_str(&mut lines, "mention", payload.mention.as_deref());
     push_str(&mut lines, "ui_mode", payload.ui_mode.as_deref());
     push_str(&mut lines, "web_model", payload.web_model.as_deref());
@@ -777,6 +786,7 @@ pub(super) fn run_config_import(bundle_raw: &str, client_id: Option<String>) -> 
             .cf_access_client_secret
             .or(existing.cf_access_client_secret),
         client_id: client_id.or(existing.client_id),
+        connect_broker: bundle.connect_broker.or(existing.connect_broker),
         mention: existing.mention,
         ui_mode: existing.ui_mode,
         web_model: existing.web_model,
@@ -801,6 +811,8 @@ pub(super) fn run_config_import(bundle_raw: &str, client_id: Option<String>) -> 
             "token_path": token_path.display().to_string(),
             "backup_path": backup_path,
             "cf_access_configured": payload.cf_access_client_id.is_some(),
+            "connect_broker": payload.connect_broker.unwrap_or(false),
+            "hub_mcp_url": bundle.hub_mcp_url,
         })
     );
     Ok(())
@@ -885,6 +897,8 @@ mod tests {
         assert!(SETUP_HTML.contains("Cloudflare"));
         assert!(SETUP_HTML.contains("/api/save-host-files"));
         assert!(SETUP_HTML.contains("/api/save-workstation-config"));
+        assert!(SETUP_HTML.contains("hubMcpUrlPreview"));
+        assert!(SETUP_HTML.contains("w_connect_broker"));
     }
 
     #[test]
@@ -907,6 +921,7 @@ mod tests {
             cf_access_client_id: Some("cf-id-123".to_owned()),
             cf_access_client_secret: Some("cf-sec-456".to_owned()),
             client_id: Some("dev-win-01".to_owned()),
+            connect_broker: Some(true),
             mention: Some("@Gembridge".to_owned()),
             ui_mode: Some("chat".to_owned()),
             web_model: Some("Pro".to_owned()),
@@ -923,6 +938,7 @@ mod tests {
         assert_eq!(parsed.log_level.as_deref(), Some("debug"));
         assert_eq!(parsed.log_max_mb, Some(15));
         assert_eq!(parsed.cf_access_client_id.as_deref(), Some("cf-id-123"));
+        assert_eq!(parsed.connect_broker, Some(true));
     }
 
     #[test]
@@ -935,6 +951,8 @@ mod tests {
             cf_access_client_secret: Some("sec-xyz".to_owned()),
             log_level: Some("debug".to_owned()),
             log_max_mb: Some(10),
+            connect_broker: Some(true),
+            hub_mcp_url: Some("https://broker.example.com/mcp/test-hub-key".to_owned()),
         };
         let encoded = format!(
             "gemlatch1:{}",
@@ -944,6 +962,11 @@ mod tests {
         assert_eq!(decoded.broker_url, "https://broker.example.com");
         assert_eq!(decoded.broker_token, "test-token-value");
         assert_eq!(decoded.cf_access_client_id.as_deref(), Some("id-abc"));
+        assert_eq!(decoded.connect_broker, Some(true));
+        assert_eq!(
+            decoded.hub_mcp_url.as_deref(),
+            Some("https://broker.example.com/mcp/test-hub-key")
+        );
         assert!(decode_pairing_bundle("bad-prefix").is_err());
     }
 
