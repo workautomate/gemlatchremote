@@ -35,6 +35,9 @@ broker_fallback_url = "https://broker.example.com"
 # 二选一：推荐用文件路径（支持 ~/ 展开，Unix 建议 0600），也可直接写 broker_token
 broker_token_file = "~/.config/gemlatch/broker.token"
 # broker_token = "<43-char-token>"
+# 可选：Cloudflare Zero Trust Access Service Token（公网 Tunnel 启用 Access 保护时填写）
+# cf_access_client_id = "<client-id>.access"
+# cf_access_client_secret = "<client-secret>"
 # 逻辑开发机标识（会显示在宿主机 Broker 日志、健康接口与人工告警中）
 client_id = "win-dev-01"
 
@@ -57,6 +60,8 @@ log_max_mb = 10              # 单文件轮转上限（MiB），保留 .1..5；0
 | `GEMLATCH_BROKER_FALLBACK_URL` | `--broker-fallback-url` | 同上 |
 | `GEMLATCH_BROKER_TOKEN` | `--broker-token` | 同上（注意：明文 Token 会自动注册到日志脱敏表） |
 | `GEMLATCH_BROKER_TOKEN_FILE` | `--broker-token-file` | 同上 |
+| `GEMLATCH_CF_ACCESS_CLIENT_ID` | — | Cloudflare Access Service Token Client ID（与 `config.toml` 同名字段等效） |
+| `GEMLATCH_CF_ACCESS_CLIENT_SECRET` | — | Cloudflare Access Service Token Client Secret（自动注册到日志脱敏表） |
 | `GEMLATCH_CLIENT_ID` | `--client-id` | `delegate`, `delegate-batch`, `research`, `imagine` |
 | `GEMLATCH_MENTION` | `--mention` | `delegate`, `delegate-batch` |
 | `GEMLATCH_UI_MODE` | `--ui-mode` | `delegate`, `delegate-batch` |
@@ -147,6 +152,7 @@ allowed_subcommands = ["status", "diff", "log", "branch"]
 | `GET /ui` | 内置只读/控制 Web 控制台（实时查看任务、配对码、一键暂停/恢复写入） |
 | `POST /local/pause` | 暂停所有写类 MCP 工具（返回 `423 Locked` + `{"status":"paused","write_paused":true}`） |
 | `POST /local/resume` | 恢复写类 MCP 工具（返回 `200` + `{"status":"active","write_paused":false}`） |
+| `POST /local/log-level` | 运行时免重启热切换网关日志级别：`{"level": "debug"}` → `{"ok": true, "level": "debug"}` |
 | `GET /local/workspace` | 查询当前工作区根路径、模式、`read_roots`、`protected_paths`、`redaction` |
 | `POST /local/workspace` | 热切换工作区：`{"root": "<DIR>"}`（有活跃任务或执行中工具调用时返回 `409 Conflict`） |
 | `POST /local/pair` | 生成一次性 6 位短配对码（用于外部客户端换取 `/mcp/<key>` 路径） |
@@ -312,10 +318,10 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 - **`gemlatch workspace get`** `--port 3006` / **`gemlatch workspace set <PATH>`** `--port 3006`：查询或热切换运行中网关的工作区根目录。
 - **`gemlatch install-rule`** `--agent <antigravity|claude|cursor> [--mention gemlatch] [--lang zh|en] [--scope global|project] [--project-dir <DIR>] [--dispatch-script <PATH>] [--ui-mode ...] [--web-model ...] [--broker-url ...] [--broker-token-file ...] [--output <PATH>] [--dry-run] [--force]`：自动生成并安装对应 AI IDE 的委派规则文件。
 
-### 5.8 `gemlatch setup`（可视化配置中心，Windows & Linux，Cloudflare 优先）
+### 5.8 `gemlatch setup` 与 `gemlatch config import`（闭环可视化配置中心与单行跨机配对）
 
-仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），提供图形化网页表单以编辑本机 `config.toml`、实时检测 Chrome CDP 与远端 Broker 连通性，并一键生成 Windows/Linux 宿主机启动脚本与 Cloudflare Tunnel 配置。
-参数：`--port`（默认 `3008`）、`--no-open`（不自动打开浏览器）、`--output-dir <DIR>`（默认 `./gemlatch-setup-output`）。
+- **`gemlatch setup`**（Windows & Linux，Cloudflare 优先）：仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），支持一键拉起 Chrome 并检测 Gemini 登录状态、实时日志 Tail、配置 Cloudflare Tunnel 与 Access Service Token、生成单一真相源 `broker.toml` 与 Windows/Linux 服务文件，并输出单行跨机配对命令。参数：`--port`（默认 `3008`）、`--no-open`、`--output-dir <DIR>`（默认 `./gemlatch-setup-output`）。
+- **`gemlatch config import <gemlatch1:...>`**：在任意开发机（Windows x86_64 / ARM64 Debian/Ubuntu LTS）上导入宿主机导出的配对载荷，自动以 `0600` 权限写入 `broker.token`、备份原有 `config.toml`（`.toml.bak`）并合并更新 Broker 地址、回退地址、Token 路径与 Cloudflare Access 凭据。底层 `BrokerClient` 使用原生 Rustls HTTP/2 连接池，无需本机安装 `curl`。
 
 ---
 
