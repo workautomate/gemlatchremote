@@ -230,19 +230,15 @@ impl WorkspaceManager {
             })?;
         // Resolve the effective alias assigned by SandboxPath so DELETE /local/read-roots/{alias}
         // can reliably identify this dynamic mount even when `alias` was omitted.
-        let mounted_rr = next_tools
-            .read_roots()
-            .last()
-            .cloned()
-            .ok_or_else(|| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "read_root_mount_failed",
-                        "message": "mounted read root missing from resolved sandbox",
-                    })),
-                )
-            })?;
+        let mounted_rr = next_tools.read_roots().last().cloned().ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "read_root_mount_failed",
+                    "message": "mounted read root missing from resolved sandbox",
+                })),
+            )
+        })?;
         if let Some(last) = candidate_dynamic.last_mut() {
             last.alias = Some(mounted_rr.alias.clone());
             last.path = mounted_rr.root.clone();

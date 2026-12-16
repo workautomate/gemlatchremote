@@ -436,7 +436,10 @@ async fn dynamic_read_roots_mount_and_unmount_work_and_reject_invalid_paths() {
 
     // Mounting a nonexistent directory fails closed with 400.
     let err = manager
-        .add_read_root(temp.path().join("missing").to_str().unwrap(), Some("bad".into()))
+        .add_read_root(
+            temp.path().join("missing").to_str().unwrap(),
+            Some("bad".into()),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.0, axum::http::StatusCode::BAD_REQUEST);

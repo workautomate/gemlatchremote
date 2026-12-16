@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::Local;
+use crate::clock::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use thiserror::Error;
@@ -761,12 +761,13 @@ impl SnapshotManager {
             .retention_hours
             .filter(|&h| h > 0)
             .map(|h| h.saturating_mul(3600));
-        let now_ts = jiff::Timestamp::now();
+        let now_local_rfc3339 = Local::now().format("%Y-%m-%dT%H:%M:%SZ");
+        let now_wall = DateTime::parse_from_rfc3339(&now_local_rfc3339).ok();
         let mut removed = 0usize;
         for (idx, (id, old_snapshot)) in snapshots.into_iter().enumerate() {
             let over_count = idx < excess;
             let expired = max_age_secs.is_some_and(|limit_secs| {
-                snapshot_age_secs(&id, &old_snapshot, now_ts)
+                snapshot_age_secs(&id, &old_snapshot, now_wall)
                     .is_some_and(|age_secs| age_secs > limit_secs)
             });
             if !over_count && !expired {
@@ -904,21 +905,22 @@ fn valid_snapshot_id(id: &str) -> bool {
             .all(|(index, byte)| index == 8 || index == 15 || byte.is_ascii_digit())
 }
 
-fn snapshot_age_secs(id: &str, snapshot_dir: &Path, now: jiff::Timestamp) -> Option<u64> {
-    if valid_snapshot_id(id)
-        && let (Ok(year), Ok(month), Ok(day), Ok(hour), Ok(min), Ok(sec)) = (
-            id[0..4].parse::<i16>(),
-            id[4..6].parse::<i8>(),
-            id[6..8].parse::<i8>(),
-            id[9..11].parse::<i8>(),
-            id[11..13].parse::<i8>(),
-            id[13..15].parse::<i8>(),
-        )
-        && let Ok(civil_dt) = jiff::civil::DateTime::new(year, month, day, hour, min, sec, 0)
-        && let Ok(zoned) = civil_dt.to_zoned(jiff::tz::TimeZone::system())
-    {
-        let diff = now.as_second().saturating_sub(zoned.timestamp().as_second());
-        return Some(diff.max(0) as u64);
+fn snapshot_age_secs(id: &str, snapshot_dir: &Path, now_wall: Option<DateTime>) -> Option<u64> {
+    if valid_snapshot_id(id) {
+        let snap_rfc3339 = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &id[0..4],
+            &id[4..6],
+            &id[6..8],
+            &id[9..11],
+            &id[11..13],
+            &id[13..15],
+        );
+        let snap_dt = DateTime::parse_from_rfc3339(&snap_rfc3339).ok();
+        if let (Some(now_dt), Some(snap_dt)) = (now_wall, snap_dt) {
+            let diff_secs = now_dt.signed_duration_since(snap_dt).num_milliseconds() / 1000;
+            return Some(u64::try_from(diff_secs).unwrap_or(0));
+        }
     }
     let modified = fs::metadata(snapshot_dir).ok()?.modified().ok()?;
     let elapsed = std::time::SystemTime::now().duration_since(modified).ok()?;
