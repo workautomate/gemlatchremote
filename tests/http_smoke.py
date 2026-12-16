@@ -441,8 +441,7 @@ def _verify_setup_and_broker_smoke(exe, log):
             extra_ref = base / "extra-ref"
             extra_ref.mkdir()
             (extra_ref / "note.txt").write_text("hello", encoding="utf-8")
-            gw_allowlist = base / "hub-allowlist.toml"
-            gw_allowlist.write_text("max_timeout_ms = 30000\n", encoding="utf-8")
+            gw_allowlist = _repo_allowlist(exe)
             gw_key = base / "hub-local.key"
             gw_port = _free_port()
             gw_proc = subprocess.Popen(
@@ -458,7 +457,7 @@ def _verify_setup_and_broker_smoke(exe, log):
                     "--broker-token-file", str(token_file),
                     "--client-id", "smoke-pc",
                 ],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             )
             try:
                 tok = token_file.read_text(encoding="ascii").strip()
@@ -466,7 +465,8 @@ def _verify_setup_and_broker_smoke(exe, log):
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline:
                     if gw_proc.poll() is not None:
-                        raise RuntimeError(f"gateway --connect-broker exited early rc={gw_proc.returncode}")
+                        err_out = gw_proc.stderr.read().decode("utf-8", errors="replace") if gw_proc.stderr else ""
+                        raise RuntimeError(f"gateway --connect-broker exited early rc={gw_proc.returncode}: {err_out.strip()}")
                     try:
                         conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=5)
                         try:
