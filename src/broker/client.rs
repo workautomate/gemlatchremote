@@ -460,10 +460,18 @@ impl BrokerClient {
         })?;
 
         let status = resp.status().as_u16();
+        let expected_len = resp.content_length();
+        if expected_len.is_some_and(|len| len > MAX_RESPONSE_BODY as u64) {
+            return Err(BrokerClientError::Protocol(
+                "response exceeds 16 MiB".into(),
+            ));
+        }
         let mut buf = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|err| {
             if err.is_timeout() {
                 BrokerClientError::Timeout(timeout_ms)
+            } else if err.is_body() || err.is_decode() {
+                BrokerClientError::Protocol(format!("truncated or malformed response body: {err}"))
             } else {
                 BrokerClientError::Io(io::Error::other(err.to_string()))
             }
@@ -474,6 +482,14 @@ impl BrokerClient {
                 ));
             }
             buf.extend_from_slice(&chunk);
+        }
+        if let Some(expected) = expected_len
+            && buf.len() as u64 != expected
+        {
+            return Err(BrokerClientError::Protocol(format!(
+                "truncated response body: expected {expected} bytes, got {}",
+                buf.len()
+            )));
         }
         Ok((status, String::from_utf8_lossy(&buf).into_owned()))
     }
