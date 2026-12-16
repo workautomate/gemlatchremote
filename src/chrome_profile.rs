@@ -184,7 +184,7 @@ pub fn scan_chrome_profiles(user_data_dir: &Path) -> ChromeProfileScan {
     }
 
     let mut profiles: Vec<ChromeProfileInfo> = by_dir.into_values().collect();
-    profiles.sort_by(|a, b| profile_sort_key(&a.directory).cmp(&profile_sort_key(&b.directory)));
+    profiles.sort_by_key(|a| profile_sort_key(&a.directory));
 
     ChromeProfileScan {
         profile_dir: dir_display,
