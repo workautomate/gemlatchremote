@@ -16,11 +16,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
-use axum::http::{StatusCode, header::AUTHORIZATION};
+use axum::http::{
+    HeaderName, HeaderValue, StatusCode,
+    header::{AUTHORIZATION, CACHE_CONTROL},
+};
 use axum::middleware::{self, Next};
-use axum::response::Response;
-use axum::routing::{delete, get, post};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
 use base64::{
     Engine,
@@ -46,6 +50,7 @@ use crate::gemini_dom::{
 
 use super::client::retry_backoff_with_jitter;
 use super::protocol::*;
+use super::tunnel::{AgentRegistry, MAX_HUB_MCP_BODY_BYTES, MAX_WS_FRAME_BYTES};
 use super::{BrokerConfig, IpCidr};
 
 const TOKEN_LENGTH: usize = 43;
@@ -133,6 +138,7 @@ struct ActiveSession {
 struct BrokerState {
     config: BrokerConfig,
     token: [u8; TOKEN_LENGTH],
+    hub_mcp_key: [u8; TOKEN_LENGTH],
     selectors: DomSelectors,
     slots: Arc<Semaphore>,
     waiting_count: Arc<AtomicUsize>,
@@ -140,6 +146,7 @@ struct BrokerState {
     cooldowns: Mutex<BTreeMap<String, CooldownEntry>>,
     notified_blocks: Mutex<HashSet<String>>,
     auth_failures: Mutex<HashMap<String, AuthFailureEntry>>,
+    tunnel: Arc<AgentRegistry>,
 }
 
 impl BrokerState {
@@ -150,13 +157,11 @@ impl BrokerState {
         let Some(candidate) = raw.strip_prefix("Bearer ").map(str::trim) else {
             return false;
         };
-        let mut received = [0u8; TOKEN_LENGTH];
-        for (idx, slot) in received.iter_mut().enumerate() {
-            *slot = candidate.as_bytes().get(idx).copied().unwrap_or(0);
-        }
-        let equal = received.ct_eq(&self.token);
-        let same_len = (candidate.len() as u64).ct_eq(&(TOKEN_LENGTH as u64));
-        bool::from(equal & same_len)
+        constant_time_token_eq(candidate, &self.token)
+    }
+
+    fn verify_hub_mcp_key(&self, candidate: &str) -> bool {
+        constant_time_token_eq(candidate.trim(), &self.hub_mcp_key)
     }
 
     fn check_auth_ban(&self, ip: &str) -> Option<u64> {
@@ -385,6 +390,10 @@ pub async fn run_broker_server(
     if let Ok(token_str) = std::str::from_utf8(&token) {
         crate::logging::register_secret(token_str);
     }
+    let hub_mcp_key = load_or_generate_token(&config.hub_mcp_key_file)?;
+    if let Ok(key_str) = std::str::from_utf8(&hub_mcp_key) {
+        crate::logging::register_secret(key_str);
+    }
     let selectors = DomSelectors::load_optional(config.selectors_path.as_deref())?;
     let initial_cooldowns = load_cooldowns(&config.state_dir);
     let max_concurrency = config.max_concurrency.max(1);
@@ -392,6 +401,7 @@ pub async fn run_broker_server(
     let state = Arc::new(BrokerState {
         config: config.clone(),
         token,
+        hub_mcp_key,
         selectors,
         slots: Arc::new(Semaphore::new(max_concurrency)),
         waiting_count: Arc::new(AtomicUsize::new(0)),
@@ -399,37 +409,13 @@ pub async fn run_broker_server(
         cooldowns: Mutex::new(initial_cooldowns),
         notified_blocks: Mutex::new(HashSet::new()),
         auth_failures: Mutex::new(HashMap::new()),
+        tunnel: Arc::new(AgentRegistry::new()),
     });
 
     let shutdown = CancellationToken::new();
     spawn_orphan_reaper(state.clone(), shutdown.clone());
 
-    let app = Router::new()
-        .route("/broker/v1/health", get(handle_health))
-        .route("/broker/v1/ready", get(handle_ready))
-        .route("/broker/v1/sessions", post(handle_acquire_session))
-        .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
-        .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
-        .route(
-            "/broker/v1/sessions/{id}/confirm-research",
-            post(handle_confirm_research),
-        )
-        .route(
-            "/broker/v1/sessions/{id}/images",
-            get(handle_extract_images),
-        )
-        .route("/broker/v1/sessions/{id}", delete(handle_release_session))
-        .route(
-            "/broker/v1/cooldowns",
-            get(handle_get_cooldowns).post(handle_report_cooldown),
-        )
-        .route("/broker/v1/log-level", post(handle_set_log_level))
-        .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            require_bearer,
-        ))
-        .with_state(state);
+    let app = build_broker_router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     let addr = listener.local_addr()?;
@@ -466,14 +452,16 @@ pub async fn run_broker_server(
     match list_targets(config.cdp_port, Duration::from_secs(2)).await {
         Ok(targets) => crate::log_info!(
             target: "gemlatch::broker",
-            "listening on {addr}; cdp=127.0.0.1:{} (reachable, {} targets); max_concurrency={max_concurrency}",
+            "listening on {addr}; cdp=127.0.0.1:{} (reachable, {} targets); max_concurrency={max_concurrency}; hub_mcp_key_file={}",
             config.cdp_port,
-            targets.len()
+            targets.len(),
+            config.hub_mcp_key_file.display()
         ),
         Err(err) => crate::log_warn!(
             target: "gemlatch::broker",
-            "listening on {addr}; cdp=127.0.0.1:{} (NOT reachable yet: {err}); max_concurrency={max_concurrency}",
-            config.cdp_port
+            "listening on {addr}; cdp=127.0.0.1:{} (NOT reachable yet: {err}); max_concurrency={max_concurrency}; hub_mcp_key_file={}",
+            config.cdp_port,
+            config.hub_mcp_key_file.display()
         ),
     }
 
@@ -487,6 +475,164 @@ pub async fn run_broker_server(
     })
     .await?;
     Ok(())
+}
+
+fn constant_time_token_eq(candidate: &str, expected: &[u8; TOKEN_LENGTH]) -> bool {
+    let mut received = [0u8; TOKEN_LENGTH];
+    for (idx, slot) in received.iter_mut().enumerate() {
+        *slot = candidate.as_bytes().get(idx).copied().unwrap_or(0);
+    }
+    let equal = received.ct_eq(expected);
+    let same_len = (candidate.len() as u64).ct_eq(&(TOKEN_LENGTH as u64));
+    bool::from(equal & same_len)
+}
+
+fn build_broker_router(state: Arc<BrokerState>) -> Router {
+    let broker_api = Router::new()
+        .route("/broker/v1/health", get(handle_health))
+        .route("/broker/v1/ready", get(handle_ready))
+        .route("/broker/v1/sessions", post(handle_acquire_session))
+        .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
+        .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
+        .route(
+            "/broker/v1/sessions/{id}/confirm-research",
+            post(handle_confirm_research),
+        )
+        .route(
+            "/broker/v1/sessions/{id}/images",
+            get(handle_extract_images),
+        )
+        .route("/broker/v1/sessions/{id}", delete(handle_release_session))
+        .route(
+            "/broker/v1/cooldowns",
+            get(handle_get_cooldowns).post(handle_report_cooldown),
+        )
+        .route("/broker/v1/log-level", post(handle_set_log_level))
+        .route("/broker/v1/agent-ws", get(handle_agent_ws))
+        .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer,
+        ));
+
+    let hub_mcp = Router::new()
+        .route("/mcp/{hub_key}", any(handle_hub_mcp_default))
+        .route(
+            "/mcp/by-client/{client_id}/{hub_key}",
+            any(handle_hub_mcp_by_client),
+        )
+        .layer(DefaultBodyLimit::max(MAX_HUB_MCP_BODY_BYTES))
+        .route_layer(middleware::from_fn(hub_sse_safe_headers));
+
+    Router::new()
+        .merge(broker_api)
+        .merge(hub_mcp)
+        .with_state(state)
+}
+
+async fn hub_sse_safe_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    response
+}
+
+async fn handle_agent_ws(
+    State(state): State<Arc<BrokerState>>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    let registry = state.tunnel.clone();
+    ws.max_message_size(MAX_WS_FRAME_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| registry.serve_agent_websocket(socket))
+}
+
+async fn handle_hub_mcp_default(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath(hub_key): AxumPath<String>,
+    request: Request,
+) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    dispatch_hub_mcp(state, None, hub_key, request).await
+}
+
+async fn handle_hub_mcp_by_client(
+    State(state): State<Arc<BrokerState>>,
+    AxumPath((client_id, hub_key)): AxumPath<(String, String)>,
+    request: Request,
+) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    dispatch_hub_mcp(state, Some(client_id), hub_key, request).await
+}
+
+async fn dispatch_hub_mcp(
+    state: Arc<BrokerState>,
+    explicit_client_id: Option<String>,
+    hub_key: String,
+    request: Request,
+) -> Result<Response, (StatusCode, Json<BrokerErrorBody>)> {
+    let client_ip = extract_client_ip(&request);
+    if let Some(retry_after_sec) = state.check_auth_ban(&client_ip) {
+        crate::log_warn!(
+            target: "gemlatch::broker::auth",
+            "rejected banned client {client_ip} on /mcp (retry_after={retry_after_sec}s)"
+        );
+        return Err(broker_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_auth_failures",
+            "temporarily blocked after repeated authentication failures",
+            Some(retry_after_sec),
+        ));
+    }
+    if !state.verify_hub_mcp_key(&hub_key) {
+        state.record_auth_failure(&client_ip);
+        crate::log_warn!(
+            target: "gemlatch::broker::auth",
+            "rejected invalid hub_mcp_key from {client_ip}"
+        );
+        return Err(broker_err(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "not found",
+            None,
+        ));
+    }
+    state.clear_auth_failures(&client_ip);
+    let method = request.method().as_str().to_owned();
+    let query = request.uri().query().map(str::to_owned);
+    let headers = request.headers().clone();
+    let body = axum::body::to_bytes(request.into_body(), MAX_HUB_MCP_BODY_BYTES)
+        .await
+        .map_err(|err| {
+            broker_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "mcp_body_too_large",
+                format!(
+                    "failed to read MCP request body (max {MAX_HUB_MCP_BODY_BYTES} bytes): {err}"
+                ),
+                None,
+            )
+        })?;
+    let active_clients: Vec<String> = {
+        let guard = state.sessions.lock().await;
+        guard.values().map(|s| s.client_id.clone()).collect()
+    };
+    state
+        .tunnel
+        .dispatch_http_request(
+            explicit_client_id.as_deref(),
+            &active_clients,
+            method,
+            query,
+            &headers,
+            body,
+        )
+        .await
 }
 
 fn extract_client_ip(request: &Request) -> String {
@@ -628,6 +774,7 @@ async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse
         queue_depth: state.waiting_count.load(Ordering::Relaxed),
         cooldowns: state.active_cooldowns(),
         log_level: Some(crate::logging::max_level().as_str().to_ascii_lowercase()),
+        connected_agents: state.tunnel.list_agents(),
     }
 }
 
@@ -838,6 +985,7 @@ async fn handle_acquire_session(
                     .lock()
                     .await
                     .insert(response.session_id.clone(), active);
+                state.tunnel.set_active_owner(&req.client_id);
                 tab_guard.disarm();
                 return Ok((StatusCode::CREATED, Json(response)));
             }
@@ -1649,13 +1797,25 @@ mod tests {
     use crate::delegate::{DelegateErrorKind, browser_backend::map_broker_error};
 
     fn test_broker_router(state_dir: &Path, token_file: &Path) -> (Router, String) {
+        let (app, token_str, _hub_key) = test_broker_router_with_hub(state_dir, token_file);
+        (app, token_str)
+    }
+
+    fn test_broker_router_with_hub(
+        state_dir: &Path,
+        token_file: &Path,
+    ) -> (Router, String, String) {
         let token_bytes = load_or_generate_token(token_file).unwrap();
         let token_str = std::str::from_utf8(&token_bytes).unwrap().to_owned();
+        let hub_key_file = state_dir.join("hub-mcp.key");
+        let hub_key_bytes = load_or_generate_token(&hub_key_file).unwrap();
+        let hub_key_str = std::str::from_utf8(&hub_key_bytes).unwrap().to_owned();
         let config = BrokerConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             allow_cidrs: Vec::new(),
             cdp_port: 1, // unreachable loopback port for unit tests
             token_file: token_file.to_path_buf(),
+            hub_mcp_key_file: hub_key_file,
             state_dir: state_dir.to_path_buf(),
             selectors_path: None,
             max_concurrency: 1,
@@ -1666,6 +1826,7 @@ mod tests {
         let state = Arc::new(BrokerState {
             config,
             token: token_bytes,
+            hub_mcp_key: hub_key_bytes,
             selectors: DomSelectors::default(),
             slots: Arc::new(Semaphore::new(1)),
             waiting_count: Arc::new(AtomicUsize::new(0)),
@@ -1673,33 +1834,10 @@ mod tests {
             cooldowns: Mutex::new(BTreeMap::new()),
             notified_blocks: Mutex::new(HashSet::new()),
             auth_failures: Mutex::new(HashMap::new()),
+            tunnel: Arc::new(AgentRegistry::new()),
         });
-        let app = Router::new()
-            .route("/broker/v1/health", get(handle_health))
-            .route("/broker/v1/ready", get(handle_ready))
-            .route("/broker/v1/sessions", post(handle_acquire_session))
-            .route("/broker/v1/sessions/{id}/probe", get(handle_probe_session))
-            .route("/broker/v1/sessions/{id}/nudge", post(handle_nudge_session))
-            .route(
-                "/broker/v1/sessions/{id}/confirm-research",
-                post(handle_confirm_research),
-            )
-            .route(
-                "/broker/v1/sessions/{id}/images",
-                get(handle_extract_images),
-            )
-            .route("/broker/v1/sessions/{id}", delete(handle_release_session))
-            .route(
-                "/broker/v1/cooldowns",
-                get(handle_get_cooldowns).post(handle_report_cooldown),
-            )
-            .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
-            .route_layer(middleware::from_fn_with_state(
-                state.clone(),
-                require_bearer,
-            ))
-            .with_state(state);
-        (app, token_str)
+        let app = build_broker_router(state);
+        (app, token_str, hub_key_str)
     }
 
     #[tokio::test]
@@ -2006,5 +2144,141 @@ mod tests {
         assert_eq!(direct.as_deref(), Some(live_url.as_str()));
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn reverse_mcp_hub_forwards_requests_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let (broker_app, token, hub_key) = test_broker_router_with_hub(dir.path(), &token_file);
+        let broker_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broker_addr = broker_listener.local_addr().unwrap();
+        let broker_srv = tokio::spawn(async move {
+            let _ = axum::serve(
+                broker_listener,
+                broker_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        // Mock local MCP gateway on 127.0.0.1 accepting only `/mcp/local_test_key`.
+        let mock_mcp = Router::new().route(
+            "/mcp/{secret_key}",
+            post(
+                |AxumPath(secret_key): AxumPath<String>, body: axum::body::Bytes| async move {
+                    assert_eq!(secret_key, "local_test_key");
+                    let mut resp = Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .header("mcp-session-id", "sess-e2e-1")
+                        .body(axum::body::Body::from(format!(
+                            "{{\"echo\":{}}}",
+                            String::from_utf8_lossy(&body)
+                        )))
+                        .unwrap();
+                    resp.headers_mut().insert(
+                        HeaderName::from_static("x-mock-local"),
+                        HeaderValue::from_static("ok"),
+                    );
+                    resp
+                },
+            ),
+        );
+        let mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mcp_port = mcp_listener.local_addr().unwrap().port();
+        let mcp_srv = tokio::spawn(async move {
+            let _ = axum::serve(mcp_listener, mock_mcp).await;
+        });
+
+        let shutdown = CancellationToken::new();
+        let tunnel_shutdown = shutdown.clone();
+        let tunnel_task = tokio::spawn(crate::broker::run_agent_tunnel(
+            crate::broker::AgentTunnelConfig {
+                broker_url: format!("http://{broker_addr}"),
+                broker_fallback_url: None,
+                broker_token: token.clone(),
+                client_id: "pc-e2e".into(),
+                mention: Some("pc-e2e".into()),
+                workspace_hint: Some("demo".into()),
+                local_port: mcp_port,
+                local_mcp_key: "local_test_key".into(),
+                max_inflight: 16,
+            },
+            tunnel_shutdown,
+        ));
+
+        // Wait until broker health reports pc-e2e connected.
+        // Note: `handle_health` probes `cdp_port: 1` with a 2s timeout, which on Windows
+        // takes ~2s to refuse, so the client timeout must exceed 2s.
+        let client = BrokerClient::new(&broker_addr.to_string(), token).unwrap();
+        let mut connected = false;
+        for _ in 0..20 {
+            if let Ok(h) = client.health(Duration::from_secs(5)).await
+                && h.connected_agents.iter().any(|a| a.client_id == "pc-e2e")
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "agent tunnel failed to register with broker");
+
+        let http = reqwest::Client::new();
+        // Wrong hub key -> 404.
+        let bad = http
+            .post(format!("http://{broker_addr}/mcp/wrong_key"))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::NOT_FOUND);
+
+        // Mode A: `/mcp/{hub_key}` routes to single connected workstation & preserves headers.
+        let ok_a = http
+            .post(format!("http://{broker_addr}/mcp/{hub_key}"))
+            .header("content-type", "application/json")
+            .body("{\"jsonrpc\":\"2.0\",\"id\":1}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_a.status(), StatusCode::OK);
+        assert_eq!(
+            ok_a.headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("sess-e2e-1")
+        );
+        assert_eq!(
+            ok_a.text().await.unwrap(),
+            "{\"echo\":{\"jsonrpc\":\"2.0\",\"id\":1}}"
+        );
+
+        // Mode B: `/mcp/by-client/pc-e2e/{hub_key}` succeeds, unknown client returns 503.
+        let ok_b = http
+            .post(format!(
+                "http://{broker_addr}/mcp/by-client/pc-e2e/{hub_key}"
+            ))
+            .header("content-type", "application/json")
+            .body("{\"id\":2}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_b.status(), StatusCode::OK);
+        assert_eq!(ok_b.text().await.unwrap(), "{\"echo\":{\"id\":2}}");
+
+        let offline = http
+            .post(format!(
+                "http://{broker_addr}/mcp/by-client/pc-offline/{hub_key}"
+            ))
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(offline.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        shutdown.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(3), tunnel_task).await;
+        mcp_srv.abort();
+        broker_srv.abort();
     }
 }

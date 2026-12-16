@@ -169,6 +169,20 @@ pub struct ActiveSessionSummary {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectedAgentSummary {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub connected_at_unix: u64,
+    #[serde(default)]
+    pub inflight_requests: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BrokerHealthResponse {
     pub ok: bool,
     pub version: String,
@@ -180,6 +194,8 @@ pub struct BrokerHealthResponse {
     pub cooldowns: BTreeMap<String, CooldownEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connected_agents: Vec<ConnectedAgentSummary>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
