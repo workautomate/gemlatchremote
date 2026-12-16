@@ -521,10 +521,7 @@ async fn handle_test_broker(Json(req): Json<TestBrokerRequest>) -> Json<Value> {
         }));
     }
     let client = match gemlatch::broker::BrokerClient::new(url, token) {
-        Ok(c) => c.with_cf_access(
-            req.cf_access_client_id.as_deref(),
-            req.cf_access_client_secret.as_deref(),
-        ),
+        Ok(c) => c.with_cf_access(req.cf_access_client_id, req.cf_access_client_secret),
         Err(err) => return Json(json!({ "ok": false, "error": err.to_string() })),
     };
     match client.health(Duration::from_secs(4)).await {
