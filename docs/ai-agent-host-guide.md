@@ -11,16 +11,16 @@
 服务端（Chrome 宿主机）是专用于托管个人 Google 登录态 Chrome 与远程 CDP Broker 的常驻机器（Windows 10/11 桌面机或 Linux 主机）：
 
 ```text
-开发机 (Windows/Linux/WSL)
-   │  HTTPS (cloudflared / Caddy) 或 LAN HTTP (CIDR 白名单)
+开发机 (Windows/Linux/WSL，纯内网，无需公网隧道)
+   │  HTTPS / WSS (cloudflared / Caddy) 或 LAN HTTP (CIDR 白名单)
    ▼
-[反向代理: cloudflared / Caddy]  ── 仅放行 /broker/v1/*，其余 404
-   │  127.0.0.1:3007 (Bearer Token 常量时间鉴权)
+[反向代理: cloudflared / Caddy]  ── 放行 /broker/v1/* 与 /mcp/*，其余 404
+   │  127.0.0.1:3007 (双密钥隔离：broker.token 管控制面 + hub-mcp.key 管 /mcp/*)
    ▼
-[gemlatch broker]                ── 全局 FIFO 槽位互斥 / 模型冷却 / 孤立会话 TTL 回收
+[gemlatch broker]                ── 全局 FIFO 槽位 / AgentRegistry 反向隧道 / 模型冷却 / TTL 回收
    │  127.0.0.1:<cdp_port> (默认 9222，强制回环)
    ▼
-[独立 Profile Chrome]            ── 保持登录 https://gemini.google.com/app
+[独立 --user-data-dir Chrome]    ── 支持多 Profile 扫描选择，保持登录 https://gemini.google.com/app
 ```
 
 - **Broker 绝不接触开发机源码**：源码读取、修改、Git Worktree 隔离均发生在开发机本地的 `gemlatch` MCP 网关中；Broker 只负责向 Gemini Web 注入触发词、轮询状态、提取 Deep Research/生图结果。
@@ -35,7 +35,7 @@
 
 | 组件 | 作用 | 获取方式 |
 |---|---|---|
-| `gemlatch.exe` / `gemlatch` | 远程 Chrome Broker 服务（单二进制，零运行时依赖） | GitHub Actions `main` 分支构建产物（`windows-x86_64` / `linux-x86_64`）或 `cargo build --release --locked`（Rust 1.96+） |
+| `gemlatch.exe` / `gemlatch` | 远程 Chrome Broker 服务（单二进制，内置 `rustls` HTTP/2，零运行时依赖） | [GitHub Releases](https://github.com/workautomate/gemlatchremote/releases/latest)（`windows-x86_64` / `linux-x86_64` / `linux-aarch64` / `macos-aarch64`）或 `cargo build --release --locked`（Rust 1.96+） |
 | Google Chrome / Chromium | 承载 Gemini Web 会话 | 官方安装包（宿主机使用独立 `--user-data-dir`，不与日常浏览器冲突） |
 | `cloudflared`（可选，公网推荐） | 零公网 IP 暴露 HTTPS 入口 | Cloudflare 官方下载 |
 | `Caddy`（可选，自建域名） | 自动 TLS 反向代理 | Caddy 官方下载 |
@@ -46,6 +46,7 @@
 |---|---|---|---|
 | 独立 Chrome Profile | `%LOCALAPPDATA%\gemlatch-chrome-profile` | `$HOME/.gemlatch-chrome-profile` | 含 Google Cookie，严禁提交到 Git 或对外共享 |
 | Broker Bearer Token | `<repo>\.runtime\broker.token` | `<repo>/.runtime/broker.token` | 首次启动自动生成 43 字符 256-bit URL-safe Base64；Unix `0600` |
+| Reverse MCP Hub Key | `<repo>\.runtime\hub-mcp.key` | `<repo>/.runtime/hub-mcp.key` | 独立 43 字符 256-bit 密钥，仅用于 Gemini Web 回调 `/mcp/<hub_key>`（与 `broker.token` 双密钥隔离）；Unix `0600` |
 | Broker 状态目录 | `<repo>\.runtime\broker` | `<repo>/.runtime/broker` | 存放 `cooldowns.json` 与临时附件目录 `attachments/<session_id>/`（Drop 自动删除） |
 | Watchdog 与 Broker 日志目录 | `%LOCALAPPDATA%\gemlatch\logs\` | 自定义 `--log-file` 路径 | 包含 `watchdog.log`、`broker.log`（自动轮转 `.1`..`.5`）、`cloudflared-*.log` |
 | 自定义 DOM 选择器（可选） | 任意 TOML 路径（`--selectors`） | 任意 TOML 路径（`--selectors`） | 覆盖内置 Gemini Web DOM 选择器，应对前端改版 |
@@ -54,7 +55,7 @@
 
 ## 3. `gemlatch broker` 完整 CLI 参考
 
-> **可视化配置中心（推荐人类操作）**：在 Windows 或 Linux 宿主机上可直接运行 `gemlatch setup`（仅监听 `127.0.0.1:3008`），在浏览器中一键检测本机 Chrome / `cloudflared`、自定义 CDP 端口、配置 Cloudflare Tunnel（Dashboard Token / Named Tunnel `config.yml` / Quick Tunnel）并导出 Windows PowerShell 脚本、Linux `systemd` 服务及配套开发机 `config.toml`。
+> **可视化配置中心（推荐人类操作）**：在 Windows 或 Linux 宿主机上可直接运行 `gemlatch setup`（仅监听 `127.0.0.1:3008`），在浏览器中一键检测本机 Chrome / `cloudflared`、扫描并选择独立 `--user-data-dir` 下的 Chrome Profile（`POST /api/chrome-profiles`）、拉起调试浏览器验证 Gemini 登录、自定义 CDP 端口、配置 Cloudflare Tunnel（Dashboard Token / Named Tunnel `config.yml` / Quick Tunnel）与 Access Service Token、展示 Reverse MCP Hub 唯一 `@gemlatch` 公网 URL、导出 `broker.toml` 与服务脚本，并输出开发机单行配对命令（`gemlatch config import <gemlatch1:...>`）。
 
 ### 3.1 命令原型
 
@@ -70,7 +71,8 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 | `--bind <IP:PORT>` | `SocketAddr` | `127.0.0.1:3007` | — | 监听地址。仅配合本机 `cloudflared`/`Caddy` 时保持 `127.0.0.1:3007`；若需局域网直连 + 本机隧道双活，设为 `0.0.0.0:3007` 并**务必**搭配 `--allow-cidrs`。 |
 | `--allow-cidrs <CIDR,...>` | `Vec<String>`（逗号分隔或重复） | 空（不限直连 IP） | `GEMLATCH_BROKER_ALLOW_CIDRS` | 非回环直连白名单，如 `192.168.0.0/16,10.0.0.0/8`。回环地址（`127.0.0.1`/`::1`）始终放行。 |
 | `--cdp-port <PORT>` | `u16` | `9222` | — | 本机 Chrome CDP 调试端口（仅连接 `127.0.0.1:<PORT>`）。若 9222 被其他工具占用，可改为任意未占用端口（如 `9333`），需与 Chrome 启动参数一致。 |
-| `--token-file <PATH>` | `PathBuf` | `.runtime/broker.token` | — | 43 字符 256-bit Bearer Token 文件路径。不存在时原子创建（Unix `0600`）。 |
+| `--token-file <PATH>` | `PathBuf` | `.runtime/broker.token` | — | 43 字符 256-bit Bearer Token 文件路径（用于 `/broker/v1/*` 与 `/broker/v1/agent-ws`）。不存在时原子创建（Unix `0600`）。 |
+| `--hub-mcp-key-file <PATH>` | `PathBuf` | `.runtime/hub-mcp.key` | — | Reverse MCP Hub 独立 43 字符 256-bit 密钥路径（仅用于 Gemini Web 回调 `/mcp/{hub_key}` 与 `/mcp/by-client/{id}/{hub_key}`）。不存在时原子创建（Unix `0600`）。 |
 | `--state-dir <PATH>` | `PathBuf` | `.runtime/broker` | — | 持久化跨机模型冷却表（`cooldowns.json`）及临时附件暂存目录（Unix `0700`）。 |
 | `--selectors <PATH>` | `Option<PathBuf>` | 无（使用内置） | — | 可选 TOML 文件，覆盖内置 Gemini Web DOM 选择器。 |
 | `--max-concurrency <N>` | `usize` | `1` | — | 最大并发浏览器会话槽位数（下限 1）。超出时新请求进入全局 FIFO 队列等待，超时返回 `409 Conflict`。 |
@@ -88,6 +90,21 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 
 > **优先级规则**：`CLI 参数 > 环境变量 > config.toml > 内置默认值`。
 
+### 3.4 `gemlatch chrome` 子命令（专用 `--user-data-dir` 多 Profile 发现与启动，`v0.8.1+`）
+
+当专用 `--user-data-dir` 内登录了多个 Chrome Profile（如 `Default`、`Profile 1`、`Profile 2`）时，可直接用跨平台子命令扫描并选定启动目标：
+
+```bash
+# 列出专用目录下的全部 Chrome Profile（支持 text 表格与 json 机器可读输出）
+gemlatch chrome profiles [--profile-dir <DIR>] [--format text|json]
+
+# 按指定或交互式选择的 Profile 启动回环 CDP Chrome（自动传入 --profile-directory=<NAME>）
+gemlatch chrome start [--cdp-port 9222] [--profile-dir <DIR>] [--profile <NAME>] [--pick] [--no-prompt] [--url <URL>] [--chrome-path <PATH>]
+```
+
+- **发现逻辑**：优先解析 `<profile-dir>/Local State` 的 `profile.info_cache` 与 `profile.last_used`（提取目录名、显示名称、Google 邮箱与上次使用标记），缺失或无法解析时自动回退扫描目录内的 `Default`、`Profile *` 及包含 `Preferences` 的子目录。
+- **交互规则**：未传 `--profile` 且在交互终端（TTY）中发现 ≥2 个 Profile（或显式传 `--pick`）时，弹出编号列表供人工选择；传入 `--no-prompt` 或非交互环境下自动回退 `last_used` / `Default`；传入不存在的 `--profile` 时直接 fail-closed 报错并列出可用项。
+
 ---
 
 ## 4. 宿主机运维脚本全参数手册
@@ -100,6 +117,10 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 |---|---|---|---|
 | `-CdpPort` | `int` | `9222` | 监听的回环 CDP 端口（`127.0.0.1:<CdpPort>`） |
 | `-ProfileDir` | `string` | `%LOCALAPPDATA%\gemlatch-chrome-profile` | 独立 Chrome `--user-data-dir` 目录 |
+| `-ProfileName` | `string` | `''`（自动） | 指定 `--profile-directory`（如 `Default`、`Profile 1`）；非空时直接启动该 Profile，不弹交互菜单 |
+| `-ListProfiles` | `switch` | `$false` | 仅扫描并列出 `-ProfileDir` 下的全部 Chrome Profile（名称、邮箱、上次使用标记）后退出 |
+| `-PickProfile` | `switch` | `$false` | 强制在终端交互式编号选择 Profile（即使只有 1 个） |
+| `-NonInteractive` | `switch` | `$false` | 禁用交互式提示（用于计划任务或看门狗无人值守场景，未传 `-ProfileName` 时自动使用上次使用或 `Default`） |
 | `-Url` | `string` | `https://gemini.google.com/app` | 启动后自动打开的初始页面 |
 | `-ChromePath` | `string` | 自动探测 | 手动指定 `chrome.exe` 完整路径（默认自动依次查找 `ProgramFiles`、`ProgramFiles(x86)`、`LOCALAPPDATA`） |
 | `-ForceRestart` | `switch` | `$false` | 即使 CDP 已就绪也先精准清理该 Profile 下的旧 Chrome 进程后重启 |
@@ -130,6 +151,8 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 | `-LogMaxMB` | `int` | `10` | 透传给 `--log-max-mb` |
 | `-AutoStartChrome` | `switch` | `$false` | 检测到 CDP 不可达时自动调用 `start-chrome.ps1` |
 | `-ProfileDir` | `string` | `%LOCALAPPDATA%\gemlatch-chrome-profile` | 与 `-AutoStartChrome` 联用时传给 `start-chrome.ps1` |
+| `-ProfileName` | `string` | `''` | 与 `-AutoStartChrome` 联用时透传给 `start-chrome.ps1 -ProfileName` |
+| `-ConfigFile` | `string` | `''` | 透传给 `gemlatch broker --config <broker.toml>` |
 
 ### 4.3 Windows：`scripts/watch-gemlatch.ps1`（生产推荐统一看门狗）
 
@@ -141,6 +164,7 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 | `-AllowCidrs` | `string` | `''` | Broker 局域网直连 CIDR 白名单 |
 | `-CdpPort` | `int` | `9222` | Chrome CDP 端口 |
 | `-ProfileDir` | `string` | `%LOCALAPPDATA%\gemlatch-chrome-profile` | Chrome 独立 Profile 目录 |
+| `-ProfileName` | `string` | `''` | 指定 Chrome `--profile-directory`，拉起 Chrome 时自动附加 `-NonInteractive` 防止后台阻塞 |
 | `-TokenFile` | `string` | `<repo>\.runtime\broker.token` | Broker Token 路径 |
 | `-StateDir` | `string` | `<repo>\.runtime\broker` | Broker 状态目录 |
 | `-MaxConcurrency` | `int` | `1` | 最大并发会话数 |
@@ -171,6 +195,7 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 | `-AllowCidrs` | `string` | `''` | 转发给 `watch-gemlatch.ps1` |
 | `-CdpPort` | `int` | `9222` | 转发给 `watch-gemlatch.ps1` |
 | `-ProfileDir` | `string` | `%LOCALAPPDATA%\gemlatch-chrome-profile` | 转发给 `watch-gemlatch.ps1` |
+| `-ProfileName` | `string` | `''` | 转发给 `watch-gemlatch.ps1 -ProfileName` |
 | `-GemlatchBin` | `string` | `''` | 转发给 `watch-gemlatch.ps1` |
 | `-NotifyWebhook` | `string` | `''` | 转发给 `watch-gemlatch.ps1` |
 | `-CloudflaredTunnelName` | `string` | `''` | 转发给 `watch-gemlatch.ps1` |
@@ -179,8 +204,8 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 
 ### 4.5 Linux / macOS 脚本环境变量
 
-- **`scripts/start-chrome.sh`**：`CDP_PORT`（默认 `9222`）、`PROFILE_DIR`（默认 `$HOME/.gemlatch-chrome-profile`）、`START_URL`（默认 `https://gemini.google.com/app`）、`CHROME_BIN`（自动探测）。
-- **`scripts/start-broker.sh`**：`BIND_ADDR`（`127.0.0.1:3007`）、`ALLOW_CIDRS`、`CDP_PORT`（`9222`）、`TOKEN_FILE`（`$REPO_ROOT/.runtime/broker.token`）、`STATE_DIR`（`$REPO_ROOT/.runtime/broker`）、`MAX_CONCURRENCY`（`1`）、`DEFAULT_TTL_SEC`（`600`）、`NOTIFY_WEBHOOK`、`NOVNC_URL`、`SELECTORS_FILE`、`LOG_LEVEL`（`info`）、`LOG_FILE`、`LOG_MAX_MB`（`10`）、`GEMLATCH_BIN`。
+- **`scripts/start-chrome.sh`**：支持环境变量 `CDP_PORT`（默认 `9222`）、`PROFILE_DIR`（默认 `$HOME/.gemlatch-chrome-profile`）、`PROFILE_NAME`（指定 `--profile-directory`）、`START_URL`（默认 `https://gemini.google.com/app`）、`CHROME_BIN`（自动探测）；并支持命令行选项 `--list-profiles`、`--pick`、`--profile <NAME>`、`--no-prompt`（发现多个 Profile 且在交互终端下默认提示选择）。
+- **`scripts/start-broker.sh`**：`BROKER_CONFIG`（`--config`）、`BIND_ADDR`（`127.0.0.1:3007`）、`ALLOW_CIDRS`、`CDP_PORT`（`9222`）、`TOKEN_FILE`（`$REPO_ROOT/.runtime/broker.token`）、`HUB_MCP_KEY_FILE`（`$REPO_ROOT/.runtime/hub-mcp.key`）、`STATE_DIR`（`$REPO_ROOT/.runtime/broker`）、`MAX_CONCURRENCY`（`1`）、`DEFAULT_TTL_SEC`（`600`）、`NOTIFY_WEBHOOK`、`NOVNC_URL`、`SELECTORS_FILE`、`LOG_LEVEL`（`info`）、`LOG_FILE`、`LOG_MAX_MB`（`10`）、`GEMLATCH_BIN`。
 
 ---
 
@@ -198,6 +223,10 @@ ingress:
   - hostname: broker.example.com
     path: ^/broker/v1/.*$
     service: http://127.0.0.1:3007
+  # 启用 Reverse MCP Hub（开发机 --connect-broker 免隧道）时同时放行 /mcp/*：
+  - hostname: broker.example.com
+    path: ^/mcp/.*$
+    service: http://127.0.0.1:3007
   - service: http_status:404
 ```
 
@@ -205,8 +234,11 @@ ingress:
 
 ```caddyfile
 broker.example.com {
-    handle /broker/v1/* {
-        reverse_proxy 127.0.0.1:3007
+    @allowed path /broker/v1/* /mcp/*
+    handle @allowed {
+        reverse_proxy 127.0.0.1:3007 {
+            flush_interval -1
+        }
     }
     handle {
         respond 404
@@ -240,7 +272,7 @@ broker.example.com {
 
 | 方法与路径 | 用途 | 关键请求体 / Query | 关键响应字段 |
 |---|---|---|---|
-| `GET /broker/v1/health` | 进程存活与全局状态（始终 `200`） | 无 | `ok`, `version`, `cdp_port`, `cdp_reachable`, `max_concurrency`, `active_sessions[]`, `queue_depth`, `cooldowns` |
+| `GET /broker/v1/health` | 进程存活与全局状态（始终 `200`） | 无 | `ok`, `version`, `cdp_port`, `cdp_reachable`, `max_concurrency`, `active_sessions[]`, `queue_depth`, `cooldowns`, `connected_agents[]` |
 | `GET /broker/v1/ready` | 就绪探针（CDP 可达返回 `200`，不可达返回 `503`） | 无 | 同 `BrokerHealthResponse` |
 | `POST /broker/v1/sessions` | 申请浏览器会话并发送首条 Prompt（含 FIFO 排队） | `AcquireSessionRequest`：`client_id`, `task_id`, `mention`, `trigger_text`, `continue_chat`, `chat_url`, `ui_mode`, `web_tool` (`deep_research`\|`create_image`), `web_model_candidates[]`, `attachments[{filename, content_base64}]`, `queue_wait_sec` (默认 120), `ttl_sec` (默认 600) | `session_id`, `target_id`, `chat_url`, `opened_new_tab`, `ui_mode`, `web_model`, `baseline_replies`, `blocked` |
 | `GET /broker/v1/sessions/{id}/probe` | 轮询页面状态并自动续期租约 TTL | Query：`include_reply=true\|false`, `deep_research=true\|false` | `session_id`, `probe` (`PageProbe`), `last_reply`, `blocked` |
@@ -251,6 +283,9 @@ broker.example.com {
 | `GET /broker/v1/cooldowns` | 查询全局跨机模型冷却表 | 无 | `{"cooldowns": {"ModelName": {"until_unix": ..., "reason": "..."}}}` |
 | `POST /broker/v1/cooldowns` | 上报模型限流冷却 | `{"model": "...", "retry_after_sec": 300, "reason": "..."}` | 返回更新后的 `CooldownsResponse` |
 | `POST /broker/v1/log-level` | 运行时免重启热切换 Broker 日志级别 | `{"level": "off\|error\|warn\|info\|debug\|trace"}` | `{"ok": true, "level": "..."}` |
+| `GET /broker/v1/agent-ws` | Reverse MCP Hub 开发机出站全双工 WebSocket 隧道 | `Authorization: Bearer <broker.token>` + 首帧 JSON `hello` | `welcome` 控制帧 + Text 控制帧 / Binary 零 Base64 数据帧多路复用 |
+| `ANY /mcp/{hub_key}` | Reverse MCP Hub 统一公网入口（Mode A：粘性会话 → 活跃槽位 → 单在线/默认机） | 路径携带独立 `.runtime/hub-mcp.key`（常量时间校验） | 透明转发开发机 Streamable HTTP JSON-RPC / SSE（含 `X-Accel-Buffering: no`） |
+| `ANY /mcp/by-client/{client_id}/{hub_key}` | Reverse MCP Hub 显式设备路由入口（Mode B，多机并发零歧义） | 路径携带 `client_id` 与 `hub_key` | 定向转发至指定在线开发机 |
 
 ### 6.2 标准错误码与安全限流
 

@@ -7,8 +7,12 @@ GemLatch 提供 **本地任务总线 + 纯 Rust CDP 闭环委派 + 服务端验�
 ### 1.1 以远程调试端口启动独立配置目录 Chrome（仅回环 `127.0.0.1`）
 
 ```powershell
-# Windows 一键脚本（推荐：自动探测 9222 端口、定位 chrome.exe 并创建独立 profile；双击 start-delegate.bat 时也会自动调用）
-.\scripts\start-chrome.ps1
+# 跨平台内置命令（推荐，支持扫描并交互选择独立 --user-data-dir 内的多个已登录 Profile）：
+gemlatch chrome profiles
+gemlatch chrome start --pick
+
+# Windows 一键脚本（自动探测 9222 端口、定位 chrome.exe 并创建独立 profile；支持 -ListProfiles / -PickProfile / -ProfileName）
+.\scripts\start-chrome.ps1 -PickProfile -WaitForLogin
 
 # Windows 手动命令（PowerShell: auto-locate chrome.exe and expand $env:LOCALAPPDATA）
 $chrome = @(
@@ -21,11 +25,16 @@ if (-not $chrome) { throw "chrome.exe not found in standard paths; specify its f
 ```
 
 ```bash
-# macOS
+# Linux / macOS 一键脚本（支持 --list-profiles / --pick / --profile <name>）
+./scripts/start-chrome.sh --pick
+
+# macOS 手动启动
 open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chrome-profile"
-# Linux
+# Linux 手动启动
 google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chrome-profile"
 ```
+
+> **远程 Chrome 宿主机与 Reverse MCP Hub**：若开发机本身不安装 Chrome，可将 Chrome 与 `gemlatch broker` 部署到独立宿主机，开发机通过 `--connect-broker` 反向长连接接入，无需在开发机架设公网隧道。完整步骤参见 [远程 Chrome Broker 部署与使用指南](remote-broker-guide.md)。
 
 > **Chrome 136+ 与安全提示**：自 Chrome 136 起，默认用户配置目录会静默忽略 `--remote-debugging-port`，因此必须配合独立 `--user-data-dir=<path>`，首次需在该独立 profile 中登录一次 Gemini。`--remote-debugging-port=9222` 默认仅绑定本机回环 `127.0.0.1`。GemLatch 的 CDP 客户端严格拒绝任何非 `127.0.0.1`/`localhost` 地址，绝不外发公网请求，也不会绕过 Google 登录、人机校验或 Allow/Deny 确认卡片。
 

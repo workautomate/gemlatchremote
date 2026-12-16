@@ -13,7 +13,7 @@
 * **浏览器集中托管**：Chrome 与 CDP 仅运行在一台专用服务器（Chrome Host，如带图形界面/noVNC 的 Linux 或 Windows 主机），CDP 端口 **继续仅监听 `127.0.0.1:9222`，绝不暴露到网络**。
 * **开发机零浏览器依赖**：任意开发机（Windows / macOS / Linux / WSL / 远程开发机）只需运行本地 AI Coding Agent 与精简的 `gemlatch` 网关，通过 `--broker-url` 接入专用 Chrome Broker。
 * **多机安全共享**：由 Chrome Broker 统一管理全局执行槽位（FIFO 互斥队列）、跨机模型限流冷却、远程附件安全中转与人工审批提醒。
-* **零新增外部 Cargo 依赖**：复用现有 `axum`、`tokio`、`serde`、`base64`、`subtle`、`tempfile`，保持单二进制交付。
+* **单二进制原生 HTTPS/WSS**：自 `v0.7.0` 起 `BrokerClient` 迁移至内置 `reqwest`（`rustls` + HTTP/2 连接池，零外部 `curl`/OpenSSL 依赖）；自 `v0.8.0` 起新增全双工 WebSocket **Reverse MCP Hub**（开发机零公网隧道，详见 [Reverse MCP Hub 架构设计](./reverse-mcp-hub-design.md)）。
 
 ---
 
@@ -50,7 +50,7 @@
 ### 安全边界原则
 1. **代码不出开发机**：Chrome Broker 不接触任何开发机的源代码、Git 仓库或 `.mcp-trash` 快照，只接收最小触发信息（`@mention`、模型门禁、可选附件字节、非敏感触发指令）。同时开发机 `shell_exec` / `exec` 子进程会自动剥离 `GEMLATCH_*TOKEN*`、`*SECRET*`、`*KEY*` 与 `GEMLATCH_BROKER_URL` 环境变量。
 2. **CDP 不出服务器**：`src/cdp.rs` 的 `validate_loopback_ws` 保持不动，CDP 仍严格锁死在 Chrome 服务器的 `127.0.0.1:9222`。
-3. **HTTPS 反代与防爆破鉴权**：Broker 默认绑定 `127.0.0.1:3007`，由本机 **`cloudflared`** 或 **`Caddy`** 终结 TLS/HTTPS 并仅放行 `/broker/v1/*`。请求头强制校验 `Authorization: Bearer <43-char-256bit-key>`（常量时间比对），并按 `CF-Connecting-IP` / `X-Forwarded-For` / `ConnectInfo` 做 IP 级防爆破封禁（60s 内失败 10 次封禁 5 分钟返回 `429`）。开发机客户端原生支持 `https://`（零新增 Cargo 依赖，通过系统 `curl` + `0600` 临时 `-K` 配置文件传递 Token）。
+3. **HTTPS 反代与防爆破鉴权**：Broker 默认绑定 `127.0.0.1:3007`，由本机 **`cloudflared`** 或 **`Caddy`** 终结 TLS/HTTPS 并放行 `/broker/v1/*`（启用 Reverse MCP Hub 时同时放行 `/mcp/*`）。`/broker/v1/*` 强制校验 `Authorization: Bearer <43-char-256bit-key>`（常量时间比对），并按 `CF-Connecting-IP` / `X-Forwarded-For` / `ConnectInfo` 做 IP 级防爆破封禁（60s 内失败 10 次封禁 5 分钟返回 `429`）；`/mcp/*` 使用独立的 `.runtime/hub-mcp.key` 实现双密钥隔离。开发机客户端使用内置 `reqwest`（`rustls` + HTTP/2 连接池）原生支持 `https://` 与 Cloudflare Access Service Token。
 
 ---
 
@@ -60,14 +60,18 @@
 
 | 方法与路径 | 用途 | 关键请求/响应字段 |
 |---|---|---|
-| `GET /broker/v1/health` | 存活探针（Liveness）与容量检查 | 返回 `ok`, `version`, `cdp_port`, `cdp_reachable`, `active_sessions`, `max_concurrency`, `queue_depth`, `cooldowns` |
+| `GET /broker/v1/health` | 存活探针（Liveness）与容量检查 | 返回 `ok`, `version`, `cdp_port`, `cdp_reachable`, `active_sessions`, `max_concurrency`, `queue_depth`, `cooldowns`, `connected_agents` |
 | `GET /broker/v1/ready` | 就绪探针（Readiness） | 同上；本机 Chrome CDP 可达时返回 `200 OK`，不可达时返回 `503 Service Unavailable`，供看门狗与反代精准判活 |
-| `POST /broker/v1/sessions` | 申请浏览器槽位并发送触发词 | 入参：`client_id`, `task_id`, `mention`, `trigger_text`, `continue_chat`, `chat_url`, `ui_mode`, `web_model_candidates`, `attachments[]`, `queue_wait_sec`, `ttl_sec`；出参：`session_id`, `target_id`, `chat_url`, `ui_mode`, `web_model`, `baseline_replies`, `blocked` |
-| `GET /broker/v1/sessions/{id}/probe` | 轮询页面状态（供开发机 watchdog 并行监听） | 查询参数：`include_reply=true\|false`；返回 `PageProbe` + 可选 `last_reply` + `blocked_reason` |
+| `POST /broker/v1/sessions` | 申请浏览器槽位并发送触发词 | 入参：`client_id`, `task_id`, `mention`, `trigger_text`, `continue_chat`, `chat_url`, `ui_mode`, `web_tool`, `web_model_candidates`, `attachments[]`, `queue_wait_sec`, `ttl_sec`；出参：`session_id`, `target_id`, `chat_url`, `ui_mode`, `web_model`, `baseline_replies`, `blocked` |
+| `GET /broker/v1/sessions/{id}/probe` | 轮询页面状态（供开发机 watchdog 并行监听） | 查询参数：`include_reply=true\|false`, `deep_research=true\|false`；返回 `PageProbe` + 可选 `last_reply` + `blocked_reason` |
 | `POST /broker/v1/sessions/{id}/nudge` | 发送一次跟进催促消息 | 入参：`text`；返回 `{ ok: true }` |
+| `POST /broker/v1/sessions/{id}/confirm-research` | 确认 Deep Research 研究方案（点击 `Start research`） | 无入参；返回 `{ clicked: true\|false }` |
+| `GET /broker/v1/sessions/{id}/images` | 在 Chrome 会话上下文内提取生成图片字节 | 无入参；返回 `{ session_id, images: [{ mime_type, width, height, data_base64 }] }` |
 | `DELETE /broker/v1/sessions/{id}` | 释放槽位并按需关闭新开标签页 | 查询参数：`close_tab=true\|false`；立即唤醒排队中的下一个开发机 |
 | `GET /broker/v1/cooldowns` | 获取跨机全局模型冷却表 | 返回 `{ cooldowns: { "<model>": { until_unix, reason } } }` |
 | `POST /broker/v1/cooldowns` | 上报模型限流冷却 | 入参：`model`, `retry_after_sec`, `reason` |
+| `POST /broker/v1/log-level` | 运行时免重启热切换 Broker 日志级别 | 入参：`{ level }`；返回 `{ ok: true, level }` |
+| `GET /broker/v1/agent-ws` | Reverse MCP Hub 开发机出站全双工 WebSocket 隧道 | 详见 [Reverse MCP Hub 架构设计](./reverse-mcp-hub-design.md) |
 
 ### 状态码语义
 * `200 OK` / `201 Created`：成功执行。
@@ -126,7 +130,9 @@ mcp.example.com {
 
 ---
 
-## 5. 分阶段代码改造计划
+## 5. 实现状态说明
+
+本设计文档所述 Phase 1–3 均已全部实现并合并至 `main`（`v0.7.0` 起升级为原生 `reqwest` rustls HTTP/2，`v0.8.0` 进一步引入全双工 WebSocket Reverse MCP Hub，`v0.8.1` 新增专用 Chrome 多 Profile 扫描与交互选择）。以下为初始分阶段改造记录供架构溯源：
 
 ### Phase 1：新增解耦模块（本分支已落盘，零修改主线现有代码）
 * `src/broker/mod.rs`：模块导出与配置结构体 `BrokerConfig` / `RemoteBrokerConfig`。

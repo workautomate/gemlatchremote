@@ -1,7 +1,7 @@
 # GemLatch Remote v0.8.0 架构设计：Reverse MCP Hub 与 OS 级沙盒增强
 
 > 编制日期：2026-12-16  
-> 适用仓库：`workautomate/gemlatchremote`（基于 `v0.7.0` 远程 Chrome Broker 架构演进）  
+> 适用仓库：`workautomate/gemlatchremote`（M1 & M2 已于 `v0.8.0` 落地发布，M3 规划中）  
 > 核心灵感：借鉴官方 Gemini Desktop App（`GeminiConnector.exe`）的 **控制面 / 执行面分离 + 反向长连接穿透 + OS 级强沙盒 + 写前快照 TTL** 范式，全部使用开放标准 MCP 协议与纯 Rust 单二进制实现。
 
 ---
@@ -75,7 +75,7 @@
      "client_id": "dev-laptop",
      "mention": "dev-laptop",
      "workspace_hint": "gemlatch",
-     "version": "0.7.0",
+     "version": "0.8.1",
      "max_inflight": 64
    }
    ```
@@ -177,15 +177,13 @@ Broker 暴露两组公开 MCP 入口（均要求路径携带 `hub_mcp_key` 并�
 
 ## 7. 分阶段实施路线与验收标准
 
-### M1：Reverse MCP Hub 核心闭环（最高优先级）
-- 实现 `src/broker/tunnel.rs`、`src/broker/agent_tunnel.rs` 及 Broker 路由与双密钥鉴权。
-- 跑通“开发机无隧道 `--connect-broker` → Broker 统一 `/mcp/<hub_key>` → 槽位归属自动路由 → 流式 SSE 工具执行 → 断线重连”。
-- **验收标准**：新增本地回环端到端集成测试，覆盖 JSON-RPC 普通调用、SSE 分块流式返回、大请求体分片、`req_cancel` 中途取消、同 `client_id` 重连顶替、`hub_mcp_key` 错误返回 `401`、非法路径无法越权触达 `/local/*`。
+### M1：Reverse MCP Hub 核心闭环（已完成 · `v0.8.0`）
+- 已实现 `src/broker/tunnel.rs`、`src/broker/agent_tunnel.rs` 及 Broker 路由与双密钥鉴权（PR #40）。
+- 已跑通“开发机无隧道 `--connect-broker` → Broker 统一 `/mcp/<hub_key>` → 槽位归属自动路由 → 流式 SSE 工具执行 → 断线重连”，含完整回环端到端集成测试。
 
-### M2：配置闭环与运维补强
-- 将 Reverse MCP Hub 接入 `gemlatch setup`（Web 配置中心一键复制唯一的 `@gemlatch` URL）、`gemlatch config import` 与 `gemlatch doctor`。
-- 落地快照 `retention_hours` 自动清理与 `/local/read-roots` 动态挂载。
-- **验收标准**：`tests/http_smoke.py` 补齐 Hub MCP 路由与 `/broker/v1/health` `connected_agents` 冒烟校验。
+### M2：配置闭环与运维补强（已完成 · `v0.8.0`）
+- 已将 Reverse MCP Hub 接入 `gemlatch setup`（Web 配置中心一键复制唯一的 `@gemlatch` URL）、`gemlatch config import` 与 `gemlatch doctor`（PR #42）。
+- 已落地快照 `--snapshot-retention-hours` 自动清理（默认 `72`，保护 pending `restore.json` 引用）与 `GET/POST/DELETE /local/read-roots` 动态挂载。
 
-### M3：Windows `AppContainer` 强沙盒
+### M3：Windows `AppContainer` 强沙盒（规划中）
 - 在 `src/process.rs` 落地 `--windows-appcontainer`，补齐 Windows GitHub Actions 专项测试（验证工作区内读写成功、工作区外与 `.runtime/` 访问被 OS 拒绝）。

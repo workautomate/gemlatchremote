@@ -11,8 +11,8 @@
 | 模式 | 所需进程 | 是否需要本地 MCP 网关 | 是否需要远端 Broker | 典型命令 |
 |---|---|---|---|---|
 | **模式 A：独立 Web 能力** | 仅单次 CLI 命令 | **否** | 是（或本机 CDP） | `gemlatch research`、`gemlatch imagine`、`gemlatch doctor` |
-| **模式 B：本地 MCP 网关** | 常驻 `gemlatch --root <REPO>` + HTTPS 隧道（`cloudflared`/`ngrok`） | **是** | 否（用户直接在 Gemini Web `@mention` 交互） | `gemlatch --root . --port 3006` |
-| **模式 C：闭环委派（Delegate）** | 常驻 `gemlatch --root <REPO> --enable-delegate` + HTTPS 隧道 + 远端 Broker | **是** | **是**（或本机 CDP） | `gemlatch delegate --prompt "..." --isolate` |
+| **模式 B：本地 MCP 网关** | 常驻 `gemlatch --root <REPO>` + Reverse MCP Hub（`--connect-broker`，零开发机隧道）或传统 HTTPS 隧道（`cloudflared`/`ngrok`） | **是** | 可选（`--connect-broker` 时需 Broker） | `gemlatch --root . --connect-broker` |
+| **模式 C：闭环委派（Delegate）** | 常驻 `gemlatch --root <REPO> --enable-delegate --connect-broker` + 远端 Broker（零开发机隧道；亦兼容本机隧道 + 本机 CDP） | **是** | **是**（或本机 CDP） | `gemlatch delegate --prompt "..." --isolate` |
 
 ---
 
@@ -40,6 +40,8 @@ broker_token_file = "~/.config/gemlatch/broker.token"
 # cf_access_client_secret = "<client-secret>"
 # 逻辑开发机标识（会显示在宿主机 Broker 日志、健康接口与人工告警中）
 client_id = "win-dev-01"
+# 是否在启动本地 MCP 网关时默认开启 Reverse MCP Hub 反向隧道（开发机无需自建公网隧道）
+connect_broker = true
 
 # Delegate 默认交互选项
 mention = "gemlatch"         # Gemini Web 自定义 MCP App 名称（不含或含 @ 均可）
@@ -56,14 +58,14 @@ log_max_mb = 10              # 单文件轮转上限（MiB），保留 .1..5；0
 
 | 环境变量 | 对应 CLI 参数 | 适用范围 |
 |---|---|---|
-| `GEMLATCH_BROKER_URL` | `--broker-url` | `delegate`, `delegate-batch`, `research`, `imagine`, `doctor` |
+| `GEMLATCH_BROKER_URL` | `--broker-url` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch`, `research`, `imagine`, `doctor` |
 | `GEMLATCH_BROKER_FALLBACK_URL` | `--broker-fallback-url` | 同上 |
 | `GEMLATCH_BROKER_TOKEN` | `--broker-token` | 同上（注意：明文 Token 会自动注册到日志脱敏表） |
 | `GEMLATCH_BROKER_TOKEN_FILE` | `--broker-token-file` | 同上 |
 | `GEMLATCH_CF_ACCESS_CLIENT_ID` | — | Cloudflare Access Service Token Client ID（与 `config.toml` 同名字段等效） |
 | `GEMLATCH_CF_ACCESS_CLIENT_SECRET` | — | Cloudflare Access Service Token Client Secret（自动注册到日志脱敏表） |
-| `GEMLATCH_CLIENT_ID` | `--client-id` | `delegate`, `delegate-batch`, `research`, `imagine` |
-| `GEMLATCH_MENTION` | `--mention` | `delegate`, `delegate-batch` |
+| `GEMLATCH_CLIENT_ID` | `--client-id` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch`, `research`, `imagine` |
+| `GEMLATCH_MENTION` | `--mention` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch` |
 | `GEMLATCH_UI_MODE` | `--ui-mode` | `delegate`, `delegate-batch` |
 | `GEMLATCH_WEB_MODEL` | `--web-model` | `delegate`, `delegate-batch` |
 | `GEMLATCH_LOG` | `--log-level` | 全局（所有模式与子命令） |
@@ -102,6 +104,9 @@ log_max_mb = 10              # 单文件轮转上限（MiB），保留 .1..5；0
 | `--allow-broad-read-root` | `bool` | `false` | 允许 `--read-root` 指向宽泛目录（如磁盘根目录或 `$HOME`）。 |
 | `--no-redact` | `bool` | `false` | 禁用本次运行的正则凭据脱敏（网关 `secret.key` 仍保持字面量脱敏）。 |
 | `--rotate-key` | `bool` | `false` | 启动时轮换并覆盖 `secret.key` 为新的 256-bit 密钥。 |
+| `--connect-broker` | `bool` | `false`（可由 `config.toml` `connect_broker = true` 开启） | 开启 Reverse MCP Hub 出站 WSS 隧道（`/broker/v1/agent-ws`），开发机无需另开公网隧道即可接收 Gemini Web MCP 回调。 |
+| `--broker-url` / `--broker-fallback-url` / `--broker-token` / `--broker-token-file` / `--client-id` / `--mention` | `Option<String>` / `PathBuf` | 读自 `config.toml` / 环境变量 | 配合 `--connect-broker` 指定远端 Broker 地址、鉴权凭据与设备注册标识。 |
+| `--snapshot-retention-hours <HOURS>` | `u64` | `72` | 写前快照自动过期清理时长（小时）；设为 `0` 禁用按时清理（仍受条数与字节预算保护，且绝不删除未完成 `restore.json` 引用的快照）。 |
 
 ### 3.2 `allowlist.toml` 完整配置 Schema
 
@@ -155,6 +160,9 @@ allowed_subcommands = ["status", "diff", "log", "branch"]
 | `POST /local/log-level` | 运行时免重启热切换网关日志级别：`{"level": "debug"}` → `{"ok": true, "level": "debug"}` |
 | `GET /local/workspace` | 查询当前工作区根路径、模式、`read_roots`、`protected_paths`、`redaction` |
 | `POST /local/workspace` | 热切换工作区：`{"root": "<DIR>"}`（有活跃任务或执行中工具调用时返回 `409 Conflict`） |
+| `GET /local/read-roots` | 列出当前生效的全部静态（CLI/`allowlist.toml`）与动态只读外部目录及别名 |
+| `POST /local/read-roots` | 运行时免重启动态挂载只读目录：`{"path": "<DIR>", "alias": "<opt>"}`（复用 `SandboxPath` 安全校验，拒绝系统根与控制目录） |
+| `DELETE /local/read-roots/{alias}` | 卸载动态挂载的只读目录（尝试卸载启动时静态配置的只读目录返回 `409 Conflict`） |
 | `POST /local/pair` | 生成一次性 6 位短配对码（用于外部客户端换取 `/mcp/<key>` 路径） |
 | `POST /pair/exchange` | 公网可访问的配对交换端点：`{"code": "..."}` → `{"status":"paired","mcp_path":"/mcp/<key>"}` |
 | `POST /abort` | 立即取消网关内所有在途执行任务（返回 `{"cancelled": N}`） |
@@ -320,8 +328,9 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 
 ### 5.8 `gemlatch setup` 与 `gemlatch config import`（闭环可视化配置中心与单行跨机配对）
 
-- **`gemlatch setup`**（Windows & Linux，Cloudflare 优先）：仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），支持一键拉起 Chrome 并检测 Gemini 登录状态、实时日志 Tail、配置 Cloudflare Tunnel 与 Access Service Token、生成单一真相源 `broker.toml` 与 Windows/Linux 服务文件，并输出单行跨机配对命令。参数：`--port`（默认 `3008`）、`--no-open`、`--output-dir <DIR>`（默认 `./gemlatch-setup-output`）。
-- **`gemlatch config import <gemlatch1:...>`**：在任意开发机（Windows x86_64 / ARM64 Debian/Ubuntu LTS）上导入宿主机导出的配对载荷，自动以 `0600` 权限写入 `broker.token`、备份原有 `config.toml`（`.toml.bak`）并合并更新 Broker 地址、回退地址、Token 路径与 Cloudflare Access 凭据。底层 `BrokerClient` 使用原生 Rustls HTTP/2 连接池，无需本机安装 `curl`。
+- **`gemlatch setup`**（Windows & Linux，Cloudflare 优先）：仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），支持扫描并选择专用 `--user-data-dir` 下的 Chrome Profile（`POST /api/chrome-profiles`）、一键拉起 Chrome 并检测 Gemini 登录状态、实时日志 Tail、配置 Cloudflare Tunnel 与 Access Service Token、展示 Reverse MCP Hub 唯一公网 URL、生成单一真相源 `broker.toml` 与 Windows/Linux 服务文件，并输出单行跨机配对命令。参数：`--port`（默认 `3008`）、`--no-open`、`--output-dir <DIR>`（默认 `./gemlatch-setup-output`）。
+- **`gemlatch config import <gemlatch1:...>`**：在任意开发机（Windows x86_64 / Linux x86_64 / ARM64 / macOS）上导入宿主机导出的配对载荷，自动以 `0600` 权限写入 `broker.token`、备份原有 `config.toml`（`.toml.bak`）并合并更新 Broker 地址、回退地址、Token 路径、`connect_broker` 与 Cloudflare Access 凭据。底层 `BrokerClient` 使用原生 Rustls HTTP/2 连接池，无需本机安装 `curl`。
+- **`gemlatch chrome profiles` & `gemlatch chrome start`**（`v0.8.1+`）：跨平台扫描专用 `--user-data-dir` 下的 Chrome Profile（`--profile-dir`、`--format text|json`），并支持指定或交互式选择 Profile 启动本地回环 CDP Chrome（`--cdp-port`、`--profile-dir`、`--profile <NAME>`、`--pick`、`--no-prompt`、`--url`、`--chrome-path`）。
 
 ---
 
