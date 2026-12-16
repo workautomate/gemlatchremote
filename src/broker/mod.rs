@@ -5,14 +5,17 @@
 //! - The broker never accesses workstation source trees or git repositories.
 //! - All remote control endpoints require constant-time Bearer token authentication.
 
+pub mod agent_tunnel;
 pub mod client;
 pub mod protocol;
 pub mod server;
+pub mod tunnel;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+pub use agent_tunnel::{AgentTunnelConfig, run_agent_tunnel};
 pub use client::{
     BrokerClient, BrokerClientError, resolve_reachable_broker_url, retry_backoff_with_jitter,
     set_default_cf_access,
@@ -126,6 +129,8 @@ pub struct BrokerConfig {
     pub cdp_port: u16,
     /// Path to the 43-char URL-safe base64 256-bit Bearer token file (auto-created with 0600 if missing).
     pub token_file: PathBuf,
+    /// Path to the 43-char URL-safe base64 256-bit Reverse MCP Hub path key (auto-created with 0600 if missing).
+    pub hub_mcp_key_file: PathBuf,
     /// Directory for persisted cooldowns and ephemeral attachment staging (0700).
     pub state_dir: PathBuf,
     /// Optional TOML file overriding Gemini Web DOM selectors.
@@ -146,6 +151,7 @@ pub struct BrokerFileConfig {
     pub allow_cidrs: Option<Vec<String>>,
     pub cdp_port: Option<u16>,
     pub token_file: Option<PathBuf>,
+    pub hub_mcp_key_file: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     pub selectors: Option<PathBuf>,
     pub max_concurrency: Option<usize>,

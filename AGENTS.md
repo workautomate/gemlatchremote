@@ -37,7 +37,16 @@
     - `src/main/cli.rs`、`src/install_rule.rs`、`examples/dispatch-delegate.{sh,ps1}`：新增 `--broker-url` / `--broker-token-file` / `--client-id` 透传与规则生成支持。
     - `scripts/start-chrome.sh`、`scripts/start-broker.sh`：补齐 Linux/macOS 启动脚本。
     - `docs/remote-broker-guide.md` & `docs/remote-broker-design.md`：聚焦 `cloudflared` 与 `Caddy` 反代方案、HTTPS Broker/Webhook 与 `config.toml` 同步更新。
-  - 注意：当前 VPS 仅 1GB 内存且未安装 `cargo`，所有 Rust 编译与测试均交由 GitHub Actions 执行。
+- **已完成（2026-12-16，分支 `feat/reverse-mcp-hub`，本地待确认提交推送触发 CI）**：
+  - **M1 — Reverse MCP Hub 核心闭环（原生全双工 WebSocket + Binary 帧）**：
+    - `Cargo.toml`：启用 `axum = { version = "0.8.9", features = ["ws"] }` 与 `tokio-tungstenite = { version = "0.30", features = ["connect", "handshake", "rustls-tls-webpki-roots"] }`。
+    - `.github/workflows/sync-lockfile.yml`（新增）：`workflow_dispatch` 自动运行 `cargo update --workspace`（及可选 `cargo fmt --all`）并回写 `Cargo.lock` 至当前分支，彻底解除 VPS 无 `cargo` 对依赖升级的限制。
+    - `src/broker/tunnel.rs`：新增 `AgentRegistry`、全双工 WebSocket 多路复用器（Text JSON 控制帧 + Binary 零 Base64 数据帧 `[4-byte meta_len][JSON][raw bytes]`）、`20s` Ping / `60s` 断链探测、`Mcp-Session-Id` 30 分钟粘性会话路由、Mode A（`/mcp/{hub_key}`）与 Mode B（`/mcp/by-client/{client_id}/{hub_key}`）、`max_inflight = 64` 并发上限、连接替换防误删及单元测试。
+    - `src/broker/agent_tunnel.rs`：新增开发机侧出站 WebSocket 隧道 `run_agent_tunnel`（`ws://` / `wss://` rustls + Cloudflare Access 请求头、指数退避 ±30% 抖动重连、严格硬锁本机回环 `http://127.0.0.1:<port>/mcp/<local_key>` 阻断 `/local/*`、Binary 流式回传）及单元测试。
+    - `src/broker/{mod,protocol,client,server}.rs`：新增独立 `hub_mcp_key`（`.runtime/hub-mcp.key`，`0600` 权限，常量时间校验）、挂载 `/broker/v1/agent-ws`、`/mcp/{hub_key}`、`/mcp/by-client/{client_id}/{hub_key}`，将 `connected_agents` 纳入 `BrokerHealthResponse`，新增端到端回环集成测试 `reverse_mcp_hub_forwards_requests_end_to_end`。
+    - `src/main/{cli.rs,../main.rs}`：主网关新增 `--connect-broker` / `--broker-url` / `--broker-fallback-url` / `--broker-token` / `--broker-token-file` / `--client-id` / `--mention`；`gemlatch broker` 新增 `--hub-mcp-key-file`。
+    - `docs/reverse-mcp-hub-design.md`：同步更新为全双工 WebSocket + Binary 帧协议规范。
+  - 注意：当前 VPS 仅 1GB 内存且未安装 `cargo`，变更 `Cargo.toml` 后可通过 `sync-lockfile.yml` 在 GitHub Actions 自动回写 `Cargo.lock`，再由 CI 执行编译与测试。
 - **下一步**：
-  - 待用户确认后提交并推送本次改动至 `origin/main`，由 GitHub Actions 执行 `cargo test`、`clippy` 与三平台构建。
+  - 提交并推送 `feat/reverse-mcp-hub` 至 `origin`，在 GitHub Actions 上先运行 `Sync Cargo.lock`（勾选 `run_fmt`），随后由 `CI` 跑完 `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --locked` 与三平台构建。
 - **阻塞项**：无。

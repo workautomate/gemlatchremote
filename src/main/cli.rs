@@ -59,6 +59,28 @@ pub(super) struct Cli {
     pub(super) no_redact: bool,
     #[arg(long)]
     pub(super) rotate_key: bool,
+    /// Establish an outbound reverse WebSocket MCP tunnel to a remote `gemlatch broker`
+    /// so Gemini Web can reach this gateway via the broker's `/mcp/<hub_key>` URL without a per-workstation cloudflared tunnel.
+    #[arg(long)]
+    pub(super) connect_broker: bool,
+    /// Remote Chrome Broker URL for `--connect-broker` (or GEMLATCH_BROKER_URL env / config.toml).
+    #[arg(long)]
+    pub(super) broker_url: Option<String>,
+    /// Optional fallback remote Chrome Broker URL for `--connect-broker` (or GEMLATCH_BROKER_FALLBACK_URL env / config.toml).
+    #[arg(long)]
+    pub(super) broker_fallback_url: Option<String>,
+    /// Bearer token for `--connect-broker` (or GEMLATCH_BROKER_TOKEN env / config.toml).
+    #[arg(long)]
+    pub(super) broker_token: Option<String>,
+    /// Path to a file containing the remote Chrome Broker Bearer token for `--connect-broker`.
+    #[arg(long)]
+    pub(super) broker_token_file: Option<PathBuf>,
+    /// Logical workstation identifier announced to the broker reverse tunnel (or GEMLATCH_CLIENT_ID env / config.toml).
+    #[arg(long)]
+    pub(super) client_id: Option<String>,
+    /// Optional Gemini Web `@mention` name associated with this workstation (or GEMLATCH_MENTION env / config.toml).
+    #[arg(long)]
+    pub(super) mention: Option<String>,
     /// Structured log level: off, error, warn, info, debug, trace (env: GEMLATCH_LOG).
     #[arg(long, global = true, value_enum)]
     pub(super) log_level: Option<CliLogLevel>,
@@ -211,6 +233,9 @@ pub(super) struct BrokerArgs {
     /// Path to the 43-char 256-bit Bearer token file (auto-created with 0600 if missing; default .runtime/broker.token).
     #[arg(long)]
     pub(super) token_file: Option<PathBuf>,
+    /// Path to the 43-char 256-bit Reverse MCP Hub path key (auto-created with 0600 if missing; default .runtime/hub-mcp.key).
+    #[arg(long)]
+    pub(super) hub_mcp_key_file: Option<PathBuf>,
     /// Directory for persisted cooldowns and ephemeral attachment staging (default .runtime/broker).
     #[arg(long)]
     pub(super) state_dir: Option<PathBuf>,

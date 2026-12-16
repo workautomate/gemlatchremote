@@ -701,6 +701,7 @@ mod tests {
             queue_depth: 0,
             cooldowns: std::collections::BTreeMap::new(),
             log_level: None,
+            connected_agents: Vec::new(),
         };
         let report = build_doctor_report(
             &opts,

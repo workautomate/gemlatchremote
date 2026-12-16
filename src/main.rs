@@ -383,7 +383,73 @@ async fn run(cli: Cli) -> AppResult<()> {
     let server = McpServer::from_shared(shared_tools, guard.clone(), tool_options);
     manager.resume_managed_workspace().await?;
     manager.monitor_managed_tasks(guard.clone(), shutdown.clone());
+    let local_mcp_key = key.as_str().to_owned();
     let router = app(server, manager, key, address.port(), shutdown.clone());
+    let reverse_tunnel_summary = if cli.connect_broker {
+        let user_cfg = load_user_config();
+        let broker_token =
+            resolve_broker_token(cli.broker_token, cli.broker_token_file, &user_cfg).ok_or_else(
+                || {
+                    io::Error::other(
+                        "--connect-broker requires --broker-token, --broker-token-file, GEMLATCH_BROKER_TOKEN, or config.toml broker_token",
+                    )
+                },
+            )?;
+        let broker_url = cli
+            .broker_url
+            .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+            .or_else(|| user_cfg.broker_url.clone())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                io::Error::other(
+                    "--connect-broker requires --broker-url, GEMLATCH_BROKER_URL, or config.toml broker_url",
+                )
+            })?;
+        let broker_fallback_url = cli
+            .broker_fallback_url
+            .or_else(|| std::env::var("GEMLATCH_BROKER_FALLBACK_URL").ok())
+            .or_else(|| user_cfg.broker_fallback_url.clone())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let client_id = cli
+            .client_id
+            .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+            .or_else(|| user_cfg.client_id.clone())
+            .or_else(|| std::env::var("COMPUTERNAME").ok())
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "workstation".to_owned());
+        let mention = cli
+            .mention
+            .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
+            .or_else(|| user_cfg.mention.clone())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let workspace_hint = root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
+        let tunnel_cfg = gemlatch::broker::AgentTunnelConfig {
+            broker_url: broker_url.clone(),
+            broker_fallback_url,
+            broker_token,
+            client_id: client_id.clone(),
+            mention,
+            workspace_hint,
+            local_port: address.port(),
+            local_mcp_key,
+            max_inflight: gemlatch::broker::tunnel::DEFAULT_MAX_INFLIGHT,
+        };
+        tokio::spawn(gemlatch::broker::run_agent_tunnel(
+            tunnel_cfg,
+            shutdown.clone(),
+        ));
+        Some((client_id, broker_url))
+    } else {
+        None
+    };
     if unrestricted_fs {
         eprintln!(
             "WARNING: gemlatch --unrestricted-fs is ENABLED (absolute/cross-directory filesystem access; allowlist.toml and secret.key remain protected)"
@@ -408,6 +474,11 @@ async fn run(cli: Cli) -> AppResult<()> {
             "sandbox"
         },
     );
+    if let Some((client_id, broker_url)) = reverse_tunnel_summary {
+        eprintln!(
+            "gemlatch reverse MCP tunnel enabled: client_id={client_id}; broker={broker_url}"
+        );
+    }
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -741,6 +812,20 @@ async fn main() {
                     .or(file_cfg.token_file)
                     .unwrap_or_else(|| std::path::PathBuf::from(".runtime/broker.token")),
             );
+            let hub_mcp_key_file = expand_tilde(
+                &args
+                    .hub_mcp_key_file
+                    .or(file_cfg.hub_mcp_key_file)
+                    .unwrap_or_else(|| {
+                        token_file
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .map_or_else(
+                                || std::path::PathBuf::from(".runtime/hub-mcp.key"),
+                                |p| p.join("hub-mcp.key"),
+                            )
+                    }),
+            );
             let state_dir = expand_tilde(
                 &args
                     .state_dir
@@ -756,6 +841,7 @@ async fn main() {
                 allow_cidrs,
                 cdp_port: args.cdp_port.or(file_cfg.cdp_port).unwrap_or(9222),
                 token_file,
+                hub_mcp_key_file,
                 state_dir,
                 selectors_path,
                 max_concurrency: args

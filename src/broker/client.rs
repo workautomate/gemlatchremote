@@ -199,6 +199,63 @@ impl BrokerClient {
         self
     }
 
+    pub(crate) fn endpoint_url(&self, path: &str) -> Result<String, BrokerClientError> {
+        let full_path = format!("{}{}", self.base_path, path);
+        if full_path
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(BrokerClientError::Protocol(
+                "broker request path contains invalid characters".into(),
+            ));
+        }
+        let scheme = if self.use_tls { "https" } else { "http" };
+        let default_port = if self.use_tls { 443 } else { 80 };
+        let authority = match (self.host.contains(':'), self.port == default_port) {
+            (true, true) => format!("[{}]", self.host),
+            (true, false) => format!("[{}]:{}", self.host, self.port),
+            (false, true) => self.host.clone(),
+            (false, false) => format!("{}:{}", self.host, self.port),
+        };
+        Ok(format!("{scheme}://{authority}{full_path}"))
+    }
+
+    pub(crate) fn ws_endpoint_url(&self, path: &str) -> Result<String, BrokerClientError> {
+        let http_url = self.endpoint_url(path)?;
+        if let Some(rest) = http_url.strip_prefix("https://") {
+            Ok(format!("wss://{rest}"))
+        } else if let Some(rest) = http_url.strip_prefix("http://") {
+            Ok(format!("ws://{rest}"))
+        } else {
+            Err(BrokerClientError::InvalidUrl(http_url))
+        }
+    }
+
+    pub(crate) fn auth_headers(&self, accept: &'static str) -> Result<HeaderMap, BrokerClientError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static(accept));
+        let auth_val = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
+            BrokerClientError::Protocol("broker token contains invalid header characters".into())
+        })?;
+        headers.insert(AUTHORIZATION, auth_val);
+        if let (Some(id), Some(secret)) = (&self.cf_access_client_id, &self.cf_access_client_secret)
+        {
+            let id_val = HeaderValue::from_str(id).map_err(|_| {
+                BrokerClientError::Protocol(
+                    "CF-Access-Client-Id contains invalid header characters".into(),
+                )
+            })?;
+            let secret_val = HeaderValue::from_str(secret).map_err(|_| {
+                BrokerClientError::Protocol(
+                    "CF-Access-Client-Secret contains invalid header characters".into(),
+                )
+            })?;
+            headers.insert("CF-Access-Client-Id", id_val);
+            headers.insert("CF-Access-Client-Secret", secret_val);
+        }
+        Ok(headers)
+    }
+
     pub async fn set_log_level(
         &self,
         level: &str,

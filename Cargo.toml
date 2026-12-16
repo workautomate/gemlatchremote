@@ -24,7 +24,7 @@ strip = true
 lto = "thin"
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 jiff = "1.0.3"
 clap = { version = "4.6.10", features = ["derive"] }
@@ -49,7 +49,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
 futures-util = "0.3"
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = "1.2.3"
 
