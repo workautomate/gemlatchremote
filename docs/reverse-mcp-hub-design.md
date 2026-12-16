@@ -75,7 +75,7 @@
      "client_id": "dev-laptop",
      "mention": "dev-laptop",
      "workspace_hint": "gemlatch",
-     "version": "0.8.1",
+     "version": "0.8.2",
      "max_inflight": 64
    }
    ```

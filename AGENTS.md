@@ -1,8 +1,8 @@
 # gemlatch 项目交接
 
 ## 项目定位
-- 仓库来源：上游 `https://github.com/DicSeek/gemlatch`（`upstream`，`v0.6.7`，GPL-3.0-only），二次开发主仓库 `https://github.com/workautomate/gemlatchremote`（`origin`，私有仓库）。
-- 当前版本：**`v0.8.1`**（已合并至 `main` 并发布四平台 GitHub Release）。
+- 仓库来源：上游 `https://github.com/DicSeek/gemlatch`（`upstream`，`v0.6.7`，GPL-3.0-only），二次开发主仓库 `https://github.com/workautomate/gemlatchremote`（`origin`，公开仓库）。
+- 当前版本：**`v0.8.2`**（已合并至 `main` 并发布四平台 GitHub Release）。
 - 核心架构：**专用 Chrome Broker + Reverse MCP Hub 分布式架构**——将 Chrome CDP（`127.0.0.1:9222`）集中托管在专用 Chrome 宿主机，开发机无需安装 Chrome 也无需各自架设公网隧道，通过 `--connect-broker` 出站 WSS 反向连接 Broker，由唯一公网 `@gemlatch` 入口路由至对应开发机本地沙箱网关。
 
 ## 关键目录与核心模块
