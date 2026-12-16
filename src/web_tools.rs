@@ -16,11 +16,10 @@ use crate::broker::{
 use crate::cdp::{CdpClient, activate_tab, close_tab, open_tab};
 use crate::gemini_dom::{
     DomSelectors, ExtractedImage, PageProbe, WebToolKind, activate_web_tool, attach_files,
-    click_start_research_plan, ensure_web_model_candidates, extract_generated_images, probe_page,
-    read_deep_research_report, read_last_reply, send_prompt,
+    click_start_research_plan, ensure_thinking_depth, ensure_web_model_candidates,
+    extract_generated_images_with_options, probe_page, read_deep_research_report, read_last_reply,
+    resolve_gemini_start_url, send_prompt,
 };
-
-const GEMINI_APP_URL: &str = "https://gemini.google.com/app";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebToolOutputFormat {
@@ -33,7 +32,9 @@ pub struct ResearchOptions {
     pub prompt: String,
     pub output: Option<PathBuf>,
     pub attachments: Vec<PathBuf>,
+    pub gem: Option<String>,
     pub web_model_candidates: Vec<String>,
+    pub thinking_depth: Option<String>,
     pub timeout_sec: u64,
     pub auto_confirm: bool,
     pub keep_tab: bool,
@@ -51,7 +52,11 @@ pub struct ImagineOptions {
     pub output: Option<PathBuf>,
     pub output_dir: PathBuf,
     pub attachments: Vec<PathBuf>,
+    pub gem: Option<String>,
     pub web_model_candidates: Vec<String>,
+    pub thinking_depth: Option<String>,
+    pub full_size: bool,
+    pub strip_watermark: bool,
     pub timeout_sec: u64,
     pub keep_tab: bool,
     pub format: WebToolOutputFormat,
@@ -185,16 +190,27 @@ impl SessionHandle {
         }
     }
 
-    async fn extract_images(&self) -> Result<Vec<ExtractedImage>, String> {
+    async fn extract_images(
+        &self,
+        full_size: bool,
+        strip_watermark: bool,
+    ) -> Result<Vec<ExtractedImage>, String> {
         match self {
-            Self::Local { cdp, .. } => extract_generated_images(cdp, 128)
-                .await
-                .map_err(|e| format!("CDP image extraction failed: {e}")),
+            Self::Local { cdp, .. } => {
+                extract_generated_images_with_options(cdp, 128, full_size, strip_watermark)
+                    .await
+                    .map_err(|e| format!("CDP image extraction failed: {e}"))
+            }
             Self::Remote { client, session_id } => {
                 let mut last_err = None;
                 for attempt in 0..3 {
                     match client
-                        .extract_images(session_id, Duration::from_secs(60))
+                        .extract_images_with_options(
+                            session_id,
+                            full_size,
+                            strip_watermark,
+                            Duration::from_secs(60),
+                        )
                         .await
                     {
                         Ok(resp) => return Ok(resp.images),
@@ -270,7 +286,9 @@ async fn open_web_tool_session(
     tool: WebToolKind,
     prompt: &str,
     attachments: &[PathBuf],
+    gem: Option<&str>,
     web_model_candidates: &[String],
+    thinking_depth: Option<&str>,
     timeout_sec: u64,
     cdp_port: u16,
     selectors_path: Option<&Path>,
@@ -278,6 +296,7 @@ async fn open_web_tool_session(
     broker_token: Option<&str>,
     client_id: Option<&str>,
 ) -> Result<(SessionHandle, String, usize), String> {
+    let start_url = resolve_gemini_start_url(gem)?;
     if let Some(url) = broker_url {
         let token = broker_token.ok_or_else(|| {
             "remote broker requires a Bearer token (--broker-token, --broker-token-file, or config.toml)"
@@ -306,8 +325,10 @@ async fn open_web_tool_session(
             trigger_text: prompt.to_owned(),
             continue_chat: false,
             chat_url: None,
+            gem: gem.map(str::to_owned),
             ui_mode: None,
             web_tool: Some(tool.as_str().to_owned()),
+            thinking_depth: thinking_depth.map(str::to_owned),
             web_model_candidates: web_model_candidates.to_vec(),
             attachments: encoded,
             queue_wait_sec: DEFAULT_QUEUE_WAIT_SEC,
@@ -339,7 +360,7 @@ async fn open_web_tool_session(
     // Local Chrome CDP mode.
     let selectors = DomSelectors::load_optional(selectors_path)
         .map_err(|e| format!("failed to load selectors: {e}"))?;
-    let target = open_tab(cdp_port, GEMINI_APP_URL, Duration::from_secs(5))
+    let target = open_tab(cdp_port, &start_url, Duration::from_secs(5))
         .await
         .map_err(|e| format!("failed to open Gemini tab on 127.0.0.1:{cdp_port}: {e}"))?;
     let ws_url = target
@@ -386,6 +407,11 @@ async fn open_web_tool_session(
         ensure_web_model_candidates(&cdp, &selectors, web_model_candidates)
             .await
             .map_err(|e| format!("failed to select web model: {e}"))?;
+    }
+    if let Some(depth) = thinking_depth {
+        ensure_thinking_depth(&cdp, &selectors, depth)
+            .await
+            .map_err(|e| format!("failed to set thinking depth: {e}"))?;
     }
     match activate_web_tool(&cdp, &selectors, tool).await {
         Ok(true) => {}
@@ -519,7 +545,9 @@ pub async fn run_research(opts: ResearchOptions) -> i32 {
         WebToolKind::DeepResearch,
         &opts.prompt,
         &opts.attachments,
+        opts.gem.as_deref(),
         &opts.web_model_candidates,
+        opts.thinking_depth.as_deref(),
         timeout_sec,
         opts.cdp_port,
         opts.selectors_path.as_deref(),
@@ -703,7 +731,9 @@ pub async fn run_imagine(opts: ImagineOptions) -> i32 {
         WebToolKind::CreateImage,
         &opts.prompt,
         &opts.attachments,
+        opts.gem.as_deref(),
         &opts.web_model_candidates,
+        opts.thinking_depth.as_deref(),
         timeout_sec,
         opts.cdp_port,
         opts.selectors_path.as_deref(),
@@ -754,7 +784,10 @@ pub async fn run_imagine(opts: ImagineOptions) -> i32 {
             continue;
         }
 
-        match handle.extract_images().await {
+        match handle
+            .extract_images(opts.full_size, opts.strip_watermark)
+            .await
+        {
             Ok(imgs) if !imgs.is_empty() => {
                 extracted = imgs;
                 break;

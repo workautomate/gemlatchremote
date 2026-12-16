@@ -264,8 +264,12 @@ pub struct DelegateOptions {
     pub port: u16,
     pub cdp_port: u16,
     pub mention: Option<String>,
+    #[serde(default)]
+    pub gem: Option<String>,
     pub ui_mode: Option<String>,
     pub task_reasoning: Option<TaskReasoning>,
+    #[serde(default)]
+    pub thinking_depth: Option<String>,
     pub web_model_candidates: Vec<String>,
     pub continue_chat: bool,
     pub force: bool,

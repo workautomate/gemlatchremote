@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 
 use crate::cdp::{CdpClient, CdpTarget, activate_tab, close_tab, list_targets};
 use crate::gemini_dom::{
-    DomError, DomSelectors, PageProbe, SentinelDone, attach_files, ensure_ui_mode,
-    ensure_web_model_candidates, extract_nonce_result, parse_sentinel, probe_unblocked_page,
-    read_last_reply, send_follow_up, send_prompt, ui_mode_matches, web_model_matches,
+    DomError, DomSelectors, PageProbe, SentinelDone, attach_files, ensure_thinking_depth,
+    ensure_ui_mode, ensure_web_model_candidates, extract_nonce_result, parse_sentinel,
+    probe_unblocked_page, read_last_reply, resolve_gemini_start_url, send_follow_up, send_prompt,
+    ui_mode_matches, web_model_matches,
 };
 use crate::local_http::{get_json, post_json};
 use crate::redact::{Redactor, TextKind};
@@ -299,14 +300,16 @@ pub(super) struct PreparedDelegate {
 
 impl PreparedDelegate {
     pub(super) fn session_url(&self) -> String {
+        let fallback = resolve_gemini_start_url(self.opts.gem.as_deref())
+            .unwrap_or_else(|_| super::GEMINI_APP_URL.into());
         if self.opts.continue_chat {
             self.workspace_root
                 .as_deref()
                 .and_then(load_session)
                 .map(|session| session.chat_url)
-                .unwrap_or_else(|| super::GEMINI_APP_URL.into())
+                .unwrap_or(fallback)
         } else {
-            super::GEMINI_APP_URL.into()
+            fallback
         }
     }
 }
@@ -335,6 +338,9 @@ pub(super) async fn prepare_delegate(
         opts.task_reasoning = Some(reasoning);
         opts.ui_mode = Some("task".to_owned());
         opts.web_model_candidates = vec![reasoning.web_model().to_owned()];
+    }
+    if let Err(err) = resolve_gemini_start_url(opts.gem.as_deref()) {
+        return Err(DelegateError::new(DelegateErrorKind::LocalError, err));
     }
     let selectors = DomSelectors::load_optional(opts.selectors_path.as_deref())
         .map_err(|err| DelegateError::new(DelegateErrorKind::LocalError, err.to_string()))?;
@@ -613,6 +619,7 @@ pub(super) async fn execute_prepared(
         &targets,
         session.as_ref(),
         opts.continue_chat,
+        opts.gem.as_deref(),
         &selectors,
     )
     .await
@@ -811,8 +818,10 @@ async fn execute_prepared_remote(
         trigger_text: trigger_text.clone(),
         continue_chat: opts.continue_chat,
         chat_url: saved_session.as_ref().map(|s| s.chat_url.clone()),
+        gem: opts.gem.clone(),
         ui_mode: opts.ui_mode.clone(),
         web_tool: None,
+        thinking_depth: opts.thinking_depth.clone(),
         web_model_candidates: opts.web_model_candidates.clone(),
         attachments: Vec::new(),
         queue_wait_sec: DEFAULT_QUEUE_WAIT_SEC,
@@ -1576,6 +1585,12 @@ impl DelegatePage<'_> {
                     .await
                     .map_err(StartError::from_dom)?,
             );
+        }
+
+        if let Some(depth) = opts.thinking_depth.as_deref() {
+            ensure_thinking_depth(cdp, selectors, depth)
+                .await
+                .map_err(StartError::from_dom)?;
         }
 
         if opts.ui_mode.is_some() || !opts.web_model_candidates.is_empty() {

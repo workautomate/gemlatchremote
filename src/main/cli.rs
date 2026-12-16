@@ -248,6 +248,12 @@ pub(super) struct ResearchArgs {
     /// Optional candidate Gemini Web model(s), comma-separated or repeatable.
     #[arg(long = "web-model")]
     pub(super) web_models: Vec<String>,
+    /// Optional Gemini Gem ID or full https://gemini.google.com/gem/<id> URL.
+    #[arg(long)]
+    pub(super) gem: Option<String>,
+    /// Optional orthogonal thinking depth (`standard` or `extended`).
+    #[arg(long = "thinking-depth")]
+    pub(super) thinking_depth: Option<String>,
     /// Overall timeout in seconds (default 1200 = 20 minutes).
     #[arg(long, default_value_t = 1200)]
     pub(super) timeout_sec: u64,
@@ -303,6 +309,18 @@ pub(super) struct ImagineArgs {
     /// Optional candidate Gemini Web model(s), comma-separated or repeatable.
     #[arg(long = "web-model")]
     pub(super) web_models: Vec<String>,
+    /// Optional Gemini Gem ID or full https://gemini.google.com/gem/<id> URL.
+    #[arg(long)]
+    pub(super) gem: Option<String>,
+    /// Optional orthogonal thinking depth (`standard` or `extended`).
+    #[arg(long = "thinking-depth")]
+    pub(super) thinking_depth: Option<String>,
+    /// Disable automatic `=s0` full-resolution / 2x image URL upgrade (use preview image directly).
+    #[arg(long)]
+    pub(super) no_full_size: bool,
+    /// Opt into deterministic Chrome-canvas Reverse Alpha Blending to strip the Gemini corner watermark.
+    #[arg(long)]
+    pub(super) strip_watermark: bool,
     /// Overall timeout in seconds (default 180).
     #[arg(long, default_value_t = 180)]
     pub(super) timeout_sec: u64,
@@ -519,6 +537,9 @@ pub(super) struct DelegateArgs {
     /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMLATCH_MENTION env).
     #[arg(long)]
     pub(super) mention: Option<String>,
+    /// Optional Gemini Gem ID or full https://gemini.google.com/gem/<id> URL (or GEMLATCH_GEM env).
+    #[arg(long)]
+    pub(super) gem: Option<String>,
     /// Required Gemini Web UI mode (e.g. "task" or "chat"; or GEMLATCH_UI_MODE env). Fails closed if unmet.
     #[arg(long)]
     pub(super) ui_mode: Option<String>,
@@ -528,6 +549,9 @@ pub(super) struct DelegateArgs {
     /// Reasoning level for Gemini Web Task mode (auto, everyday=Hydrogen, deep=Neon).
     #[arg(long = "task-reasoning", value_enum, conflicts_with = "web_models")]
     pub(super) task_reasoning: Option<TaskReasoning>,
+    /// Optional orthogonal thinking depth (`standard` or `extended`; or GEMLATCH_THINKING_DEPTH env).
+    #[arg(long = "thinking-depth")]
+    pub(super) thinking_depth: Option<String>,
     /// Start a fresh Gemini Web chat (default).
     #[arg(long, conflicts_with = "continue_chat")]
     pub(super) new_chat: bool,
@@ -607,6 +631,9 @@ pub(super) struct DelegateBatchArgs {
     /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMLATCH_MENTION env).
     #[arg(long)]
     pub(super) mention: Option<String>,
+    /// Default Gemini Gem ID or full https://gemini.google.com/gem/<id> URL (or GEMLATCH_GEM env).
+    #[arg(long)]
+    pub(super) gem: Option<String>,
     /// Default Gemini Web UI mode (or GEMLATCH_UI_MODE env).
     #[arg(long)]
     pub(super) ui_mode: Option<String>,
@@ -616,6 +643,9 @@ pub(super) struct DelegateBatchArgs {
     /// Default reasoning level for Gemini Web Task mode (auto, everyday=Hydrogen, deep=Neon).
     #[arg(long = "task-reasoning", value_enum, conflicts_with = "web_models")]
     pub(super) task_reasoning: Option<TaskReasoning>,
+    /// Default orthogonal thinking depth (`standard` or `extended`; or GEMLATCH_THINKING_DEPTH env).
+    #[arg(long = "thinking-depth")]
+    pub(super) thinking_depth: Option<String>,
     /// Stop queue on general task failure (blocking errors always abort).
     #[arg(long)]
     pub(super) stop_on_error: bool,

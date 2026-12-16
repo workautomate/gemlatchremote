@@ -37,7 +37,12 @@
     - `src/main/cli.rs`、`src/install_rule.rs`、`examples/dispatch-delegate.{sh,ps1}`：新增 `--broker-url` / `--broker-token-file` / `--client-id` 透传与规则生成支持。
     - `scripts/start-chrome.sh`、`scripts/start-broker.sh`：补齐 Linux/macOS 启动脚本。
     - `docs/remote-broker-guide.md` & `docs/remote-broker-design.md`：聚焦 `cloudflared` 与 `Caddy` 反代方案、HTTPS Broker/Webhook 与 `config.toml` 同步更新。
+- **已完成（2026-12-16，本地未提交，待用户确认后推送至 `origin/main` 触发 GitHub Actions 编译测试）**：
+  - **Phase 3 — 生态调研能力补齐（零新增 Cargo 依赖）**：
+    - **自定义 Gem 入口（`--gem <id|url>`）**：在 `src/gemini_dom.rs` 新增 `resolve_gemini_start_url` 严格校验 Gem ID / `https://gemini.google.com/gem/<id>` URL；在 `src/delegate/session.rs` 扩展 `is_specific_gemini_chat_url` 支持 `/gem/<id>/<chat_id>` 会话复用；全链路打通 `AcquireSessionRequest`、`gemlatch broker`、`delegate`、`delegate-batch`、`research`、`imagine`、`UserConfig` 及 `GEMLATCH_GEM` 环境变量。
+    - **`imagine` 2x 原图升级与可选纯算法去水印**：升级 `src/gemini_dom.rs` `extract_generated_images_with_options`，默认将 Google CDN 预览 URL 重写为 `=s0` 抓取全尺寸/2x 原图（失败自动回落预览图与 canvas）；新增 `--strip-watermark`（opt-in）与 `--no-full-size`，在 Chrome `<canvas>` 内执行带相关性自检的 Reverse Alpha Blending 去水印；Broker 接口 `GET /broker/v1/sessions/{id}/images` 支持 `full_size` / `strip_watermark` 查询参数（向后兼容）。
+    - **扩展 `WebToolKind` 与正交思考深度控制（`--thinking-depth standard|extended`）**：`WebToolKind` 新增 `CreateVideo`（Veo）与 `Canvas`；`DomSelectors` 新增向后兼容的 `thinking_depth_button`（支持 `selectors.toml` 覆写）；新增 `ensure_thinking_depth` 并接入 Broker、`delegate`、`delegate-batch`、`research`、`imagine` 与 `GEMLATCH_THINKING_DEPTH`；补充对应单元测试。
   - 注意：当前 VPS 仅 1GB 内存且未安装 `cargo`，所有 Rust 编译与测试均交由 GitHub Actions 执行。
 - **下一步**：
-  - 待用户确认后提交并推送本次改动至 `origin/main`，由 GitHub Actions 执行 `cargo test`、`clippy` 与三平台构建。
+  - 待用户确认后提交并推送本次改动至 `origin/main`，由 GitHub Actions 执行 `cargo fmt`、`clippy`、`cargo test` 与三平台构建。
 - **阻塞项**：无。

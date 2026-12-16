@@ -44,6 +44,10 @@ pub struct BatchDefaults {
     pub workspace: Option<PathBuf>,
     pub ui_mode: Option<String>,
     pub task_reasoning: Option<TaskReasoning>,
+    #[serde(default)]
+    pub thinking_depth: Option<String>,
+    #[serde(default)]
+    pub gem: Option<String>,
     pub web_model: Option<StringOrVec>,
     pub mention: Option<String>,
     pub timeout_sec: Option<u64>,
@@ -79,6 +83,10 @@ pub struct BatchTaskItem {
     pub web_model: Option<StringOrVec>,
     pub ui_mode: Option<String>,
     pub task_reasoning: Option<TaskReasoning>,
+    #[serde(default)]
+    pub thinking_depth: Option<String>,
+    #[serde(default)]
+    pub gem: Option<String>,
     pub cross_review: Option<bool>,
     pub fail_on_review_blocker: Option<bool>,
     pub continue_on_error: Option<bool>,
@@ -103,8 +111,10 @@ pub struct BatchCliOptions {
     pub port: u16,
     pub cdp_port: u16,
     pub mention: Option<String>,
+    pub gem: Option<String>,
     pub ui_mode: Option<String>,
     pub task_reasoning: Option<TaskReasoning>,
+    pub thinking_depth: Option<String>,
     pub web_model_candidates: Vec<String>,
     pub stop_on_error: bool,
     pub max_stdout_bytes: usize,
@@ -511,6 +521,10 @@ pub async fn run_delegate_batch(cli: BatchCliOptions) -> i32 {
                 .mention
                 .clone()
                 .or_else(|| manifest.defaults.mention.clone()),
+            gem: item
+                .gem
+                .or_else(|| cli.gem.clone())
+                .or_else(|| manifest.defaults.gem.clone()),
             ui_mode: if item_reasoning.is_some() {
                 Some("task".to_owned())
             } else {
@@ -519,6 +533,10 @@ pub async fn run_delegate_batch(cli: BatchCliOptions) -> i32 {
                     .or_else(|| manifest.defaults.ui_mode.clone())
             },
             task_reasoning: item_reasoning,
+            thinking_depth: item
+                .thinking_depth
+                .or_else(|| cli.thinking_depth.clone())
+                .or_else(|| manifest.defaults.thinking_depth.clone()),
             web_model_candidates: item_models,
             continue_chat,
             force: false,

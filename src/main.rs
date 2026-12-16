@@ -44,8 +44,10 @@ const MAX_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 struct UserConfig {
     mention: Option<String>,
+    gem: Option<String>,
     ui_mode: Option<String>,
     web_model: Option<String>,
+    thinking_depth: Option<String>,
     broker_url: Option<String>,
     broker_fallback_url: Option<String>,
     broker_token: Option<String>,
@@ -469,6 +471,18 @@ async fn main() {
                 .mention
                 .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
                 .or_else(|| user_cfg.mention.clone());
+            let gem = args
+                .gem
+                .or_else(|| std::env::var("GEMLATCH_GEM").ok())
+                .or_else(|| user_cfg.gem.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let thinking_depth = args
+                .thinking_depth
+                .or_else(|| std::env::var("GEMLATCH_THINKING_DEPTH").ok())
+                .or_else(|| user_cfg.thinking_depth.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let ui_mode = args
                 .ui_mode
                 .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
@@ -549,8 +563,10 @@ async fn main() {
                 port: args.port,
                 cdp_port: args.cdp_port,
                 mention,
+                gem,
                 ui_mode,
                 task_reasoning: args.task_reasoning,
+                thinking_depth,
                 web_model_candidates,
                 continue_chat: args.continue_chat,
                 force: args.force,
@@ -592,6 +608,18 @@ async fn main() {
                 .mention
                 .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
                 .or_else(|| user_cfg.mention.clone());
+            let gem = args
+                .gem
+                .or_else(|| std::env::var("GEMLATCH_GEM").ok())
+                .or_else(|| user_cfg.gem.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let thinking_depth = args
+                .thinking_depth
+                .or_else(|| std::env::var("GEMLATCH_THINKING_DEPTH").ok())
+                .or_else(|| user_cfg.thinking_depth.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let ui_mode = args
                 .ui_mode
                 .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
@@ -637,8 +665,10 @@ async fn main() {
                 port: args.port,
                 cdp_port: args.cdp_port,
                 mention,
+                gem,
                 ui_mode,
                 task_reasoning: args.task_reasoning,
+                thinking_depth,
                 web_model_candidates,
                 stop_on_error: args.stop_on_error,
                 max_stdout_bytes: args.max_stdout_bytes,
@@ -824,6 +854,18 @@ async fn main() {
                 .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
+            let gem = args
+                .gem
+                .or_else(|| std::env::var("GEMLATCH_GEM").ok())
+                .or_else(|| user_cfg.gem.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let thinking_depth = args
+                .thinking_depth
+                .or_else(|| std::env::var("GEMLATCH_THINKING_DEPTH").ok())
+                .or_else(|| user_cfg.thinking_depth.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let format = match args.format {
                 CliFormat::Json => gemlatch::web_tools::WebToolOutputFormat::Json,
                 CliFormat::Markdown => gemlatch::web_tools::WebToolOutputFormat::Text,
@@ -832,7 +874,9 @@ async fn main() {
                 prompt,
                 output: args.output,
                 attachments: args.attachments,
+                gem,
                 web_model_candidates,
+                thinking_depth,
                 timeout_sec: args.timeout_sec,
                 auto_confirm: !args.no_auto_confirm,
                 keep_tab: args.keep_tab,
@@ -886,6 +930,18 @@ async fn main() {
                 .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
+            let gem = args
+                .gem
+                .or_else(|| std::env::var("GEMLATCH_GEM").ok())
+                .or_else(|| user_cfg.gem.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let thinking_depth = args
+                .thinking_depth
+                .or_else(|| std::env::var("GEMLATCH_THINKING_DEPTH").ok())
+                .or_else(|| user_cfg.thinking_depth.clone())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             let format = match args.format {
                 CliFormat::Json => gemlatch::web_tools::WebToolOutputFormat::Json,
                 CliFormat::Markdown => gemlatch::web_tools::WebToolOutputFormat::Text,
@@ -895,7 +951,11 @@ async fn main() {
                 output: args.output,
                 output_dir: args.output_dir,
                 attachments: args.attachments,
+                gem,
                 web_model_candidates,
+                thinking_depth,
+                full_size: !args.no_full_size,
+                strip_watermark: args.strip_watermark,
                 timeout_sec: args.timeout_sec,
                 keep_tab: args.keep_tab,
                 format,

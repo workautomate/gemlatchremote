@@ -40,12 +40,19 @@ pub struct AcquireSessionRequest {
     /// Previous chat URL when `continue_chat = true`.
     #[serde(default)]
     pub chat_url: Option<String>,
+    /// Optional Gemini Gem ID or full `https://gemini.google.com/gem/<id>` URL.
+    #[serde(default)]
+    pub gem: Option<String>,
     /// Optional UI mode gate (e.g. `task`).
     #[serde(default)]
     pub ui_mode: Option<String>,
-    /// Optional specialized Gemini Web tool to activate before sending (`deep_research` or `create_image`).
+    /// Optional specialized Gemini Web tool to activate before sending
+    /// (`deep_research`, `create_image`, `create_video`, or `canvas`).
     #[serde(default)]
     pub web_tool: Option<String>,
+    /// Optional orthogonal thinking depth (`standard` or `extended`).
+    #[serde(default)]
+    pub thinking_depth: Option<String>,
     /// Ordered candidate web models (e.g. `["Hydrogen", "Neon"]`).
     #[serde(default)]
     pub web_model_candidates: Vec<String>,

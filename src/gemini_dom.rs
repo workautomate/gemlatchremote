@@ -43,6 +43,11 @@ pub enum DomError {
         available: Vec<String>,
         observed: Option<String>,
     },
+    #[error("failed to enforce Gemini Web thinking depth '{expected}' (observed: {observed:?})")]
+    ThinkingDepthMismatch {
+        expected: String,
+        observed: Option<String>,
+    },
     #[error("failed to attach files in Gemini Web: {0}")]
     AttachmentFailed(String),
 }
@@ -59,6 +64,7 @@ pub struct DomSelectors {
     pub mode_button: Vec<String>,
     pub model_picker: Vec<String>,
     pub model_option: Vec<String>,
+    pub thinking_depth_button: Vec<String>,
     pub upload_button: Vec<String>,
     pub upload_menu_item: Vec<String>,
     pub file_input: Vec<String>,
@@ -116,6 +122,15 @@ impl Default for DomSelectors {
                 "[role=\"menuitemradio\"]".into(),
                 "gem-menu-item".into(),
                 "[data-test-id^=\"bard-mode-option-\"]".into(),
+                "[role=\"menuitem\"]".into(),
+            ],
+            thinking_depth_button: vec![
+                "button[data-test-id*=\"thinking\"]".into(),
+                "button[aria-label*=\"Thinking\"]".into(),
+                "button[aria-label*=\"Extended\"]".into(),
+                "button[aria-label*=\"思考\"]".into(),
+                "gem-segmented-button button".into(),
+                "[role=\"menuitemradio\"]".into(),
                 "[role=\"menuitem\"]".into(),
             ],
             upload_button: vec![
@@ -1420,9 +1435,173 @@ pub async fn attach_files(
 
 /// Specialized Gemini Web tools activated via the composer chip or "Upload & tools" drawer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub fn resolve_gemini_start_url(gem: Option<&str>) -> Result<String, String> {
+    const DEFAULT_URL: &str = "https://gemini.google.com/app";
+    let Some(raw) = gem.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(DEFAULT_URL.to_owned());
+    };
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid --gem value: must not contain whitespace or control characters".into());
+    }
+    if let Some(rest) = raw.strip_prefix("https://gemini.google.com/gem/") {
+        let rest = rest.trim_end_matches('/');
+        if rest.is_empty() || rest.contains('?') || rest.contains('#') || rest.contains("..") {
+            return Err(format!("invalid --gem URL '{raw}'"));
+        }
+        let segments: Vec<&str> = rest.split('/').collect();
+        if segments.is_empty()
+            || segments.len() > 2
+            || segments.iter().any(|seg| {
+                seg.is_empty()
+                    || seg.len() > 128
+                    || !seg
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            })
+        {
+            return Err(format!("invalid --gem URL '{raw}'"));
+        }
+        return Ok(format!("https://gemini.google.com/gem/{rest}"));
+    }
+    if raw.contains("://") || raw.contains('/') || raw.contains('?') || raw.contains('#') {
+        return Err(format!(
+            "invalid --gem '{raw}': expected a Gem ID or https://gemini.google.com/gem/<id>"
+        ));
+    }
+    if raw.len() > 128
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(format!(
+            "invalid --gem ID '{raw}': expected ASCII alphanumeric, '-' or '_'"
+        ));
+    }
+    Ok(format!("https://gemini.google.com/gem/{raw}"))
+}
+
+pub fn normalize_thinking_depth(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "standard" | "normal" | "default" | "标准" | "常规" => Some("standard"),
+        "extended" | "deep" | "extended_thinking" | "extended-thinking" | "深度" | "深度思考"
+        | "扩展" | "扩展思考" => Some("extended"),
+        _ => None,
+    }
+}
+
+pub async fn ensure_thinking_depth(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    expected: &str,
+) -> Result<String, DomError> {
+    let Some(canonical) = normalize_thinking_depth(expected) else {
+        return Err(DomError::ThinkingDepthMismatch {
+            expected: expected.to_owned(),
+            observed: None,
+        });
+    };
+    let tokens: &[&str] = match canonical {
+        "standard" => &["standard", "标准"],
+        "extended" => &["extended", "deep thinking", "扩展", "深度思考"],
+        _ => unreachable!(),
+    };
+    prepare_interactive_focus(cdp).await?;
+    let sels_json = serde_json::to_string(&selectors.thinking_depth_button)
+        .unwrap_or_else(|_| "[]".to_owned());
+    let tokens_json = serde_json::to_string(tokens).unwrap_or_else(|_| "[]".to_owned());
+
+    let locate_js = format!(
+        r#"(() => {{
+            const sels = {sels_json};
+            const tokens = {tokens_json};
+            const isVisible = (el) => {{
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                if (r.width < 2 || r.height < 2) return false;
+                const cs = getComputedStyle(el);
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+            }};
+            const isDisabled = (el) => {{
+                if (!el) return true;
+                if (el.disabled) return true;
+                if (el.getAttribute('aria-disabled') === 'true') return true;
+                const tid = (el.getAttribute('data-test-id') || '').toLowerCase();
+                return tid.includes('upsell');
+            }};
+            const isActive = (el) => {{
+                return el.getAttribute('aria-pressed') === 'true'
+                    || el.getAttribute('aria-checked') === 'true'
+                    || el.getAttribute('aria-selected') === 'true'
+                    || (el.className || '').toString().toLowerCase().includes('selected')
+                    || (el.className || '').toString().toLowerCase().includes('active');
+            }};
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const el of els) {{
+                    if (!isVisible(el) || isDisabled(el)) continue;
+                    const text = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                    if (!tokens.some(t => text.includes(t))) continue;
+                    const r = el.getBoundingClientRect();
+                    return {{
+                        found: true,
+                        active: isActive(el),
+                        x: r.left + r.width / 2,
+                        y: r.top + r.height / 2,
+                        label: (el.innerText || el.getAttribute('aria-label') || '').trim()
+                    }};
+                }}
+            }}
+            return {{ found: false }};
+        }})()"#
+    );
+
+    // Try directly visible controls first; if absent, open model picker once and re-probe.
+    for attempt in 0..2 {
+        let val = cdp.eval_json(&locate_js).await?;
+        if val.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if val.get("active").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return Ok(canonical.to_owned());
+            }
+            if let (Some(x), Some(y)) = (
+                val.get("x").and_then(|v| v.as_f64()),
+                val.get("y").and_then(|v| v.as_f64()),
+            ) {
+                cdp.mouse_click(x, y).await?;
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let verify = cdp.eval_json(&locate_js).await?;
+                if verify
+                    .get("active")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || !verify
+                        .get("found")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)
+                {
+                    return Ok(canonical.to_owned());
+                }
+            }
+        }
+        if attempt == 0
+            && let Some((px, py)) = locate_model_picker_point(cdp, selectors, false).await?
+        {
+            cdp.mouse_click(px, py).await?;
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    }
+
+    Err(DomError::ThinkingDepthMismatch {
+        expected: canonical.to_owned(),
+        observed: None,
+    })
+}
+
 pub enum WebToolKind {
     DeepResearch,
     CreateImage,
+    CreateVideo,
+    Canvas,
 }
 
 impl WebToolKind {
@@ -1434,6 +1613,10 @@ impl WebToolKind {
             "create_image" | "create-image" | "create image" | "image" | "imagine" => {
                 Some(Self::CreateImage)
             }
+            "create_video" | "create-video" | "create video" | "video" | "veo" => {
+                Some(Self::CreateVideo)
+            }
+            "canvas" => Some(Self::Canvas),
             _ => None,
         }
     }
@@ -1442,6 +1625,8 @@ impl WebToolKind {
         match self {
             Self::DeepResearch => "deep_research",
             Self::CreateImage => "create_image",
+            Self::CreateVideo => "create_video",
+            Self::Canvas => "canvas",
         }
     }
 
@@ -1456,6 +1641,16 @@ impl WebToolKind {
                 "建立圖片",
                 "制作图片",
             ],
+            Self::CreateVideo => &[
+                "create video",
+                "create videos",
+                "generate video",
+                "veo",
+                "生成视频",
+                "制作视频",
+                "建立影片",
+            ],
+            Self::Canvas => &["canvas", "画布"],
         }
     }
 }
@@ -1705,10 +1900,31 @@ pub async fn extract_generated_images(
     cdp: &CdpClient,
     min_dimension: u32,
 ) -> Result<Vec<ExtractedImage>, DomError> {
+    extract_generated_images_with_options(cdp, min_dimension, true, false).await
+}
+
+/// Extract generated images directly inside Chrome's authenticated session.
+///
+/// - `full_size`: when `true`, upgrades Google CDN preview URLs (`=s1024-rj` etc.) to `=s0`
+///   to fetch the full-resolution / 2x master asset, transparently falling back to the
+///   preview URL or `<canvas>` capture if `=s0` fails.
+/// - `strip_watermark`: when `true`, runs a deterministic Reverse Alpha Blending pass in
+///   Chrome `<canvas>` over the bottom-right Gemini sparkle anchor, guarded by a correlation
+///   self-check so non-watermarked or textured regions are never altered.
+pub async fn extract_generated_images_with_options(
+    cdp: &CdpClient,
+    min_dimension: u32,
+    full_size: bool,
+    strip_watermark: bool,
+) -> Result<Vec<ExtractedImage>, DomError> {
     let min_dim = min_dimension.max(32);
+    let full_size_js = if full_size { "true" } else { "false" };
+    let strip_wm_js = if strip_watermark { "true" } else { "false" };
     let js = format!(
         r#"(async () => {{
             const minDim = {min_dim};
+            const wantFullSize = {full_size_js};
+            const wantStripWm = {strip_wm_js};
             const sels = [
                 'generated-image img',
                 'single-image img',
@@ -1739,6 +1955,17 @@ pub async fn extract_generated_images(
                     imgs.push({{ img, src, w, h }});
                 }}
             }}
+            const upgradeFullSizeUrl = (src) => {{
+                if (!wantFullSize) return null;
+                if (!src.includes('googleusercontent.com')) return null;
+                if (/=[swh]\d+[^/?#]*$/i.test(src)) {{
+                    return src.replace(/=[swh]\d+[^/?#]*$/i, '=s0');
+                }}
+                if (src.includes('googleusercontent.com/gg') && !src.includes('=')) {{
+                    return src + '=s0';
+                }}
+                return null;
+            }};
             const blobToDataUrl = (blob) => new Promise((resolve, reject) => {{
                 const reader = new FileReader();
                 reader.onloadend = () => resolve(String(reader.result || ''));
@@ -1755,22 +1982,130 @@ pub async fn extract_generated_images(
                 if (mime.includes('webp')) return 'webp';
                 return 'png';
             }};
+            const stripGeminiSparkle = (canvas) => {{
+                const w = canvas.width;
+                const h = canvas.height;
+                const large = (w > 1024 && h > 1024);
+                const sz = large ? 96 : 48;
+                const margin = large ? 64 : 32;
+                const x0 = w - margin - sz;
+                const y0 = h - margin - sz;
+                if (x0 < 0 || y0 < 0) return false;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return false;
+                const imgData = ctx.getImageData(x0, y0, sz, sz);
+                const d = imgData.data;
+                const n = sz * sz;
+                const alpha = new Float32Array(n);
+                const half = (sz - 1) / 2;
+                const radius = sz * 0.46;
+                for (let py = 0; py < sz; py++) {{
+                    for (let px = 0; px < sz; px++) {{
+                        const dx = Math.abs(px - half) / radius;
+                        const dy = Math.abs(py - half) / radius;
+                        const dist = Math.pow(dx, 0.55) + Math.pow(dy, 0.55);
+                        if (dist < 1.0) {{
+                            const a = Math.max(0, Math.min(0.68, (1.0 - dist) * 0.82));
+                            alpha[py * sz + px] = a;
+                        }}
+                    }}
+                }}
+                const corr = (buf) => {{
+                    let sumM = 0, sumL = 0;
+                    for (let i = 0; i < n; i++) {{
+                        sumM += alpha[i];
+                        const o = i * 4;
+                        sumL += 0.299 * buf[o] + 0.587 * buf[o + 1] + 0.114 * buf[o + 2];
+                    }}
+                    const meanM = sumM / n;
+                    const meanL = sumL / n;
+                    let num = 0, denM = 0, denL = 0;
+                    for (let i = 0; i < n; i++) {{
+                        const dm = alpha[i] - meanM;
+                        const o = i * 4;
+                        const dl = (0.299 * buf[o] + 0.587 * buf[o + 1] + 0.114 * buf[o + 2]) - meanL;
+                        num += dm * dl;
+                        denM += dm * dm;
+                        denL += dl * dl;
+                    }}
+                    return (denM > 0 && denL > 0) ? (num / Math.sqrt(denM * denL)) : 0;
+                }};
+                const before = corr(d);
+                if (before < 0.15) return false;
+                const next = new Uint8ClampedArray(d);
+                for (let i = 0; i < n; i++) {{
+                    const a = alpha[i];
+                    if (a <= 0.005) continue;
+                    const inv = 1.0 / (1.0 - a);
+                    const o = i * 4;
+                    next[o] = Math.max(0, Math.min(255, Math.round((d[o] - a * 255) * inv)));
+                    next[o + 1] = Math.max(0, Math.min(255, Math.round((d[o + 1] - a * 255) * inv)));
+                    next[o + 2] = Math.max(0, Math.min(255, Math.round((d[o + 2] - a * 255) * inv)));
+                }}
+                const after = corr(next);
+                if (Math.abs(after) < Math.abs(before)) {{
+                    imgData.data.set(next);
+                    ctx.putImageData(imgData, x0, y0);
+                    return true;
+                }}
+                return false;
+            }};
+            const fetchBlob = async (url) => {{
+                try {{
+                    const resp = await fetch(url, {{ credentials: 'include' }});
+                    if (!resp.ok) return null;
+                    const blob = await resp.blob();
+                    if (!blob || blob.size < 128) return null;
+                    if (blob.type && !blob.type.toLowerCase().startsWith('image/')) return null;
+                    return blob;
+                }} catch (_) {{
+                    return null;
+                }}
+            }};
             const out = [];
             let totalB64 = 0;
             const maxB64 = 22 * 1024 * 1024;
             for (const item of imgs.slice(-8)) {{
                 let parsed = null;
+                let finalW = item.w;
+                let finalH = item.h;
+                let blob = null;
                 if (item.src.startsWith('data:image/')) {{
                     parsed = parseDataUrl(item.src);
                 }} else {{
-                    try {{
-                        const resp = await fetch(item.src, {{ credentials: 'include' }});
-                        if (resp.ok) {{
-                            const blob = await resp.blob();
+                    const fullUrl = upgradeFullSizeUrl(item.src);
+                    if (fullUrl && fullUrl !== item.src) {{
+                        blob = await fetchBlob(fullUrl);
+                    }}
+                    if (!blob) {{
+                        blob = await fetchBlob(item.src);
+                    }}
+                    if (blob) {{
+                        try {{
+                            if (typeof createImageBitmap === 'function') {{
+                                const bmp = await createImageBitmap(blob);
+                                finalW = bmp.width || finalW;
+                                finalH = bmp.height || finalH;
+                                if (wantStripWm) {{
+                                    const c = document.createElement('canvas');
+                                    c.width = finalW;
+                                    c.height = finalH;
+                                    const ctx = c.getContext('2d');
+                                    if (ctx) {{
+                                        ctx.drawImage(bmp, 0, 0);
+                                        if (stripGeminiSparkle(c)) {{
+                                            parsed = parseDataUrl(c.toDataURL('image/png'));
+                                        }}
+                                    }}
+                                }}
+                                if (typeof bmp.close === 'function') bmp.close();
+                            }}
+                        }} catch (_) {{}}
+                        if (!parsed) {{
                             const dataUrl = await blobToDataUrl(blob);
                             parsed = parseDataUrl(dataUrl);
                         }}
-                    }} catch (_) {{}}
+                    }}
                     if (!parsed) {{
                         try {{
                             const c = document.createElement('canvas');
@@ -1779,6 +2114,7 @@ pub async fn extract_generated_images(
                             const ctx = c.getContext('2d');
                             if (ctx) {{
                                 ctx.drawImage(item.img, 0, 0);
+                                if (wantStripWm) stripGeminiSparkle(c);
                                 parsed = parseDataUrl(c.toDataURL('image/png'));
                             }}
                         }} catch (_) {{}}
@@ -1791,8 +2127,8 @@ pub async fn extract_generated_images(
                 out.push({{
                     filename: `gemini_image_${{idx}}.${{extForMime(parsed.mime)}}`,
                     mime_type: parsed.mime,
-                    width: item.w,
-                    height: item.h,
+                    width: finalW,
+                    height: finalH,
                     content_base64: parsed.b64
                 }});
             }}
@@ -2002,6 +2338,43 @@ attachment_preview = [".my-preview"]
             WebToolKind::parse("imagine"),
             Some(WebToolKind::CreateImage)
         );
+        assert_eq!(
+            WebToolKind::parse("create_video"),
+            Some(WebToolKind::CreateVideo)
+        );
+        assert_eq!(WebToolKind::parse("veo"), Some(WebToolKind::CreateVideo));
+        assert_eq!(WebToolKind::parse("canvas"), Some(WebToolKind::Canvas));
         assert_eq!(WebToolKind::parse("unknown"), None);
+    }
+
+    #[test]
+    fn resolve_gemini_start_url_validates_gem_ids_and_urls() {
+        assert_eq!(
+            resolve_gemini_start_url(None).unwrap(),
+            "https://gemini.google.com/app"
+        );
+        assert_eq!(
+            resolve_gemini_start_url(Some("coding-partner")).unwrap(),
+            "https://gemini.google.com/gem/coding-partner"
+        );
+        assert_eq!(
+            resolve_gemini_start_url(Some("https://gemini.google.com/gem/abc_123/")).unwrap(),
+            "https://gemini.google.com/gem/abc_123"
+        );
+        assert!(resolve_gemini_start_url(Some("https://evil.example.com/gem/abc")).is_err());
+        assert!(resolve_gemini_start_url(Some("https://gemini.google.com/gem/abc?x=1")).is_err());
+        assert!(resolve_gemini_start_url(Some("../etc/passwd")).is_err());
+        assert!(resolve_gemini_start_url(Some("gem id with spaces")).is_err());
+    }
+
+    #[test]
+    fn normalize_thinking_depth_handles_standard_and_extended() {
+        assert_eq!(normalize_thinking_depth("standard"), Some("standard"));
+        assert_eq!(normalize_thinking_depth("Standard"), Some("standard"));
+        assert_eq!(normalize_thinking_depth("标准"), Some("standard"));
+        assert_eq!(normalize_thinking_depth("extended"), Some("extended"));
+        assert_eq!(normalize_thinking_depth("deep"), Some("extended"));
+        assert_eq!(normalize_thinking_depth("深度思考"), Some("extended"));
+        assert_eq!(normalize_thinking_depth("ultra-invalid"), None);
     }
 }

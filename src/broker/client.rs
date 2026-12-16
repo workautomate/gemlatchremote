@@ -300,8 +300,23 @@ impl BrokerClient {
         session_id: &str,
         timeout: Duration,
     ) -> Result<ExtractImagesResponse, BrokerClientError> {
+        self.extract_images_with_options(session_id, true, false, timeout)
+            .await
+    }
+
+    pub async fn extract_images_with_options(
+        &self,
+        session_id: &str,
+        full_size: bool,
+        strip_watermark: bool,
+        timeout: Duration,
+    ) -> Result<ExtractImagesResponse, BrokerClientError> {
         validate_session_id(session_id)?;
-        let path = format!("/broker/v1/sessions/{session_id}/images");
+        let path = format!(
+            "/broker/v1/sessions/{session_id}/images?full_size={}&strip_watermark={}",
+            if full_size { "true" } else { "false" },
+            if strip_watermark { "true" } else { "false" }
+        );
         self.request_json("GET", &path, Option::<&()>::None, timeout)
             .await
     }

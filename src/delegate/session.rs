@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 use crate::cdp::{CdpClient, CdpTarget, open_tab};
-use crate::gemini_dom::{DomError, DomSelectors, probe_page};
+use crate::gemini_dom::{DomError, DomSelectors, probe_page, resolve_gemini_start_url};
 use crate::local_http::{LocalHttpError, post_json};
 use crate::task_bus::{McpHeartbeat, TaskRecord, TaskStatus};
 
-use super::{DelegateError, DelegateErrorKind, GEMINI_APP_URL};
+use super::{DelegateError, DelegateErrorKind};
 
 const SESSION_REL_PATH: &str = ".mcp-trash/delegate-session.json";
 
@@ -131,7 +131,8 @@ pub(super) fn classify_dom_error(err: DomError) -> DelegateError {
     let kind = match &err {
         DomError::UiModeMismatch { .. }
         | DomError::ModelMismatch { .. }
-        | DomError::ModelCandidatesMismatch { .. } => DelegateErrorKind::GateMismatch,
+        | DomError::ModelCandidatesMismatch { .. }
+        | DomError::ThinkingDepthMismatch { .. } => DelegateErrorKind::GateMismatch,
         DomError::Selectors(_) => DelegateErrorKind::LocalError,
         DomError::Cdp(_)
         | DomError::InputNotFound
@@ -165,6 +166,13 @@ pub fn is_specific_gemini_chat_url(url: &str) -> bool {
         ["app", id] => !id.is_empty(),
         ["u", user_idx, "app", id] => {
             !user_idx.is_empty() && user_idx.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty()
+        }
+        ["gem", gem_id, chat_id] => !gem_id.is_empty() && !chat_id.is_empty(),
+        ["u", user_idx, "gem", gem_id, chat_id] => {
+            !user_idx.is_empty()
+                && user_idx.bytes().all(|b| b.is_ascii_digit())
+                && !gem_id.is_empty()
+                && !chat_id.is_empty()
         }
         _ => false,
     }
@@ -259,8 +267,10 @@ pub(super) async fn select_or_open_tab(
     targets: &[CdpTarget],
     session: Option<&DelegateSession>,
     continue_chat: bool,
+    gem: Option<&str>,
     selectors: &DomSelectors,
 ) -> Result<(CdpTarget, bool, bool), String> {
+    let start_url = resolve_gemini_start_url(gem)?;
     let pages: Vec<&CdpTarget> = targets
         .iter()
         .filter(|t| t.target_type == "page" && t.web_socket_debugger_url.is_some())
@@ -277,34 +287,36 @@ pub(super) async fn select_or_open_tab(
             "no matching previous delegate session tab found for --continue; start a fresh chat with --new-chat".into(),
         );
     }
-    // Reuse an already-hydrated idle fresh `/app` landing tab when available to avoid
-    // cold-booting heavy Gemini landing pages and piling up orphan tabs.
-    for candidate in pages.iter().filter(|t| is_fresh_gemini_app_url(&t.url)) {
-        let Some(ws_url) = candidate.web_socket_debugger_url.as_deref() else {
-            continue;
-        };
-        let Ok(cdp) = CdpClient::connect(ws_url, Duration::from_secs(2)).await else {
-            continue;
-        };
-        let Ok(Ok(probe)) =
-            tokio::time::timeout(Duration::from_secs(2), probe_page(&cdp, selectors)).await
-        else {
-            continue;
-        };
-        let url_ok = probe.url.is_empty() || is_fresh_gemini_app_url(&probe.url);
-        if url_ok
-            && probe.input_ready
-            && probe.reply_count == 0
-            && !probe.generating
-            && !probe.approval_card_visible
-            && !probe.login_redirect
-            && !probe.captcha_required
-            && !probe.rate_limited
-        {
-            return Ok(((*candidate).clone(), false, false));
+    // Reuse an already-hydrated idle fresh `/app` landing tab when no specific Gem is requested,
+    // avoiding cold-booting heavy Gemini landing pages and piling up orphan tabs.
+    if gem.map(str::trim).filter(|s| !s.is_empty()).is_none() {
+        for candidate in pages.iter().filter(|t| is_fresh_gemini_app_url(&t.url)) {
+            let Some(ws_url) = candidate.web_socket_debugger_url.as_deref() else {
+                continue;
+            };
+            let Ok(cdp) = CdpClient::connect(ws_url, Duration::from_secs(2)).await else {
+                continue;
+            };
+            let Ok(Ok(probe)) =
+                tokio::time::timeout(Duration::from_secs(2), probe_page(&cdp, selectors)).await
+            else {
+                continue;
+            };
+            let url_ok = probe.url.is_empty() || is_fresh_gemini_app_url(&probe.url);
+            if url_ok
+                && probe.input_ready
+                && probe.reply_count == 0
+                && !probe.generating
+                && !probe.approval_card_visible
+                && !probe.login_redirect
+                && !probe.captcha_required
+                && !probe.rate_limited
+            {
+                return Ok(((*candidate).clone(), false, false));
+            }
         }
     }
-    open_tab(cdp_port, GEMINI_APP_URL, Duration::from_secs(5))
+    open_tab(cdp_port, &start_url, Duration::from_secs(5))
         .await
         .map(|tab| (tab, false, true))
         .map_err(|e| format!("failed to open Gemini tab via CDP: {e}"))

@@ -39,9 +39,10 @@ use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
 use crate::delegate::is_specific_gemini_chat_url;
 use crate::gemini_dom::{
     DomSelectors, PageProbe, WebToolKind, activate_web_tool, attach_files,
-    click_start_research_plan, ensure_ui_mode, ensure_web_model_candidates,
-    extract_generated_images, probe_page, probe_unblocked_page, read_deep_research_report,
-    read_last_reply, send_follow_up, send_prompt, ui_mode_matches, web_model_matches,
+    click_start_research_plan, ensure_thinking_depth, ensure_ui_mode, ensure_web_model_candidates,
+    extract_generated_images_with_options, probe_page, probe_unblocked_page,
+    read_deep_research_report, read_last_reply, resolve_gemini_start_url, send_follow_up,
+    send_prompt, ui_mode_matches, web_model_matches,
 };
 
 use super::client::retry_backoff_with_jitter;
@@ -49,7 +50,6 @@ use super::protocol::*;
 use super::{BrokerConfig, IpCidr};
 
 const TOKEN_LENGTH: usize = 43;
-const GEMINI_APP_URL: &str = "https://gemini.google.com/app";
 const REAPER_INTERVAL_SEC: u64 = 10;
 const MAX_TRIGGER_BYTES: usize = 64 * 1024;
 const MAX_ATTACHMENTS_PER_SESSION: usize = 16;
@@ -698,6 +698,8 @@ async fn handle_acquire_session(
             None,
         ));
     }
+    let start_url = resolve_gemini_start_url(req.gem.as_deref())
+        .map_err(|msg| broker_err(StatusCode::BAD_REQUEST, "invalid_gem", msg, None))?;
 
     // 1. Check global model cooldowns before waiting for a browser slot.
     let active_cd = state.active_cooldowns();
@@ -761,9 +763,9 @@ async fn handle_acquire_session(
     // 3. Reuse an existing matching Gemini chat tab when continue_chat=true, otherwise open a fresh tab.
     // For fresh tabs, retry once with jittered backoff if pre-send page setup hits a transient error.
     let requested_url = if req.continue_chat {
-        req.chat_url.as_deref().unwrap_or(GEMINI_APP_URL)
+        req.chat_url.as_deref().unwrap_or(start_url.as_str())
     } else {
-        GEMINI_APP_URL
+        start_url.as_str()
     };
     let max_attempts = if req.continue_chat { 1 } else { 2 };
     for attempt in 0..max_attempts {
@@ -1034,7 +1036,21 @@ async fn setup_session_on_tab(
         baseline_replies = verify.reply_count;
     }
 
-    // 5b. Activate optional specialized Gemini Web tool (Deep Research / Create image).
+    // 5b. Enforce optional orthogonal thinking depth (`standard` / `extended`).
+    if let Some(depth) = req.thinking_depth.as_deref() {
+        ensure_thinking_depth(&cdp, &state.selectors, depth)
+            .await
+            .map_err(|e| {
+                broker_err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "gate_mismatch",
+                    format!("thinking_depth gate failed: {e}"),
+                    None,
+                )
+            })?;
+    }
+
+    // 5c. Activate optional specialized Gemini Web tool (Deep Research / Create image / Create video / Canvas).
     if let Some(raw_tool) = req.web_tool.as_deref() {
         let Some(tool) = WebToolKind::parse(raw_tool) else {
             return Err(broker_err(
@@ -1256,9 +1272,22 @@ async fn handle_confirm_research(
     Ok(Json(ConfirmResearchResponse { clicked }))
 }
 
+#[derive(Deserialize)]
+struct ExtractImagesQuery {
+    #[serde(default = "default_true")]
+    full_size: bool,
+    #[serde(default)]
+    strip_watermark: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 async fn handle_extract_images(
     State(state): State<Arc<BrokerState>>,
     AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<ExtractImagesQuery>,
 ) -> Result<Json<ExtractImagesResponse>, (StatusCode, Json<BrokerErrorBody>)> {
     let cdp = {
         let mut guard = state.sessions.lock().await;
@@ -1275,16 +1304,21 @@ async fn handle_extract_images(
     };
 
     let cdp_guard = cdp.lock().await;
-    let images = extract_generated_images(&cdp_guard, 128)
-        .await
-        .map_err(|e| {
-            broker_err(
-                StatusCode::BAD_GATEWAY,
-                "extract_images_failed",
-                format!("CDP extract images failed: {e}"),
-                None,
-            )
-        })?;
+    let images = extract_generated_images_with_options(
+        &cdp_guard,
+        128,
+        query.full_size,
+        query.strip_watermark,
+    )
+    .await
+    .map_err(|e| {
+        broker_err(
+            StatusCode::BAD_GATEWAY,
+            "extract_images_failed",
+            format!("CDP extract images failed: {e}"),
+            None,
+        )
+    })?;
     Ok(Json(ExtractImagesResponse { session_id, images }))
 }
 
@@ -1748,8 +1782,10 @@ mod tests {
                     trigger_text: "hello".into(),
                     continue_chat: false,
                     chat_url: None,
+                    gem: None,
                     ui_mode: None,
                     web_tool: None,
+                    thinking_depth: None,
                     web_model_candidates: vec!["Neon".into()],
                     attachments: Vec::new(),
                     queue_wait_sec: 5,
@@ -1886,8 +1922,10 @@ mod tests {
                     trigger_text: "x".repeat(MAX_TRIGGER_BYTES + 1),
                     continue_chat: false,
                     chat_url: None,
+                    gem: None,
                     ui_mode: None,
                     web_tool: None,
+                    thinking_depth: None,
                     web_model_candidates: Vec::new(),
                     attachments: Vec::new(),
                     queue_wait_sec: 5,
