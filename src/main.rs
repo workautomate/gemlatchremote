@@ -908,6 +908,14 @@ async fn main() {
             .await;
             std::process::exit(code);
         }
+        Some(Commands::Config { action }) => match action {
+            ConfigAction::Import { bundle, client_id } => {
+                if let Err(error) = setup_ui::run_config_import(&bundle, client_id) {
+                    eprintln!("gemlatch config import: {error}");
+                    std::process::exit(1);
+                }
+            }
+        },
         Some(Commands::Task { action }) => {
             let code = match action {
                 TaskAction::ProbeCdp {

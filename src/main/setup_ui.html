@@ -227,6 +227,8 @@
   <div class="detect-bar">
     <div class="detect-items" id="detectSummary">正在检测本机环境...</div>
     <div class="row">
+      <button onclick="launchChrome()">启动专用 Chrome</button>
+      <button onclick="checkGeminiLogin()">检查 Gemini 登录态</button>
       <button onclick="testCdp()" data-i18n="btn_test_cdp">检测 Chrome CDP</button>
       <button onclick="detectEnv()" data-i18n="btn_redetect">重新检测</button>
     </div>
@@ -380,6 +382,18 @@
           </div>
         </div>
 
+        <h3>Cloudflare Access 边缘零信任（可选：推荐外网加固）</h3>
+        <div class="row">
+          <div class="field grow">
+            <label for="cf_access_id">CF-Access-Client-Id</label>
+            <input id="cf_access_id" type="text" placeholder="可选：Zero Trust Service Token ID" oninput="renderAll()" />
+          </div>
+          <div class="field grow">
+            <label for="cf_access_secret">CF-Access-Client-Secret</label>
+            <input id="cf_access_secret" type="password" placeholder="可选：Service Token Secret" oninput="renderAll()" />
+          </div>
+        </div>
+
         <h3 data-i18n="sec_logging_alerts">结构化 Debug 日志与告警</h3>
         <div class="row">
           <div class="field grow">
@@ -433,6 +447,24 @@
       <div class="out-tabs" id="artifactTabs"></div>
       <pre class="code" id="artifactCode"></pre>
       <div id="hostSaveResult" class="status-box hidden"></div>
+
+      <h3>跨机一键配对命令（复制到 Windows / ARM64 Linux 开发机执行）</h3>
+      <div class="row">
+        <input id="pairingCmdPreview" class="grow" type="text" readonly placeholder="请先填写或点击「一键生成密钥」生成 Broker Token" />
+        <button class="primary" onclick="copyText(val('pairingCmdPreview'))">复制配对命令</button>
+      </div>
+      <div class="hint">开发机执行该命令后会自动创建 <code>0600</code> 权限的 <code>broker.token</code> 并更新 <code>~/.config/gemlatch/config.toml</code>（含 Cloudflare Access 凭据）。</div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>实时日志查看（Tail）</span>
+        <button onclick="tailHostLog()">刷新日志</button>
+      </h2>
+      <div class="row">
+        <input id="tail_log_path" class="grow" type="text" placeholder="日志文件路径（如 broker.log）" />
+      </div>
+      <pre class="code" id="tailLogOutput" style="margin-top:10px;max-height:260px">点击「刷新日志」读取最后 80 行...</pre>
     </div>
   </section>
 
@@ -456,6 +488,16 @@
         <div class="field">
           <label for="w_broker_token_file">broker_token_file（推荐：从受保护文件读取）</label>
           <input id="w_broker_token_file" type="text" placeholder="~/.config/gemlatch/broker.token" oninput="renderWorkstation()" />
+        </div>
+        <div class="row">
+          <div class="field grow">
+            <label for="w_cf_access_id">cf_access_client_id（可选）</label>
+            <input id="w_cf_access_id" type="text" placeholder="Cloudflare Access Client ID" oninput="renderWorkstation()" />
+          </div>
+          <div class="field grow">
+            <label for="w_cf_access_secret">cf_access_client_secret（可选）</label>
+            <input id="w_cf_access_secret" type="password" placeholder="Cloudflare Access Client Secret" oninput="renderWorkstation()" />
+          </div>
         </div>
         <div class="row">
           <div class="field grow">
@@ -721,26 +763,43 @@ function buildHostArtifacts() {
   const cfTunnelName = val("cf_tunnel_name") || "gemlatch-broker";
   const cfTunnelId = val("cf_tunnel_id") || "00000000-0000-0000-0000-000000000000";
   const cfCredsFile = val("cf_creds_file");
+  const cfAccessId = val("cf_access_id");
+  const cfAccessSecret = val("cf_access_secret");
+  const logFilePath = hostOs === "windows" ? `${logDir}\\broker.log` : `${logDir}/broker.log`;
 
   const list = [];
 
+  const brokerTomlLines = [
+    "# GemLatch Broker declarative configuration (single source of truth)",
+    "# Usage: gemlatch broker --config ./broker.toml",
+    `bind = ${JSON.stringify(bindAddr)}`,
+    `cdp_port = ${cdpPort}`,
+    `token_file = ${JSON.stringify(tokenFile)}`,
+    `state_dir = ${JSON.stringify(stateDir)}`,
+    `max_concurrency = ${maxConc}`,
+    `default_ttl_sec = ${ttl}`,
+    `log_level = ${JSON.stringify(logLevel)}`,
+    `log_file = ${JSON.stringify(logFilePath)}`,
+    `log_max_mb = ${logMaxMb}`
+  ];
+  if (allowCidrs) {
+    const cidrs = allowCidrs.split(",").map(s => s.trim()).filter(Boolean);
+    brokerTomlLines.push(`allow_cidrs = [${cidrs.map(c => JSON.stringify(c)).join(", ")}]`);
+  }
+  if (webhook) brokerTomlLines.push(`notify_webhook = ${JSON.stringify(webhook)}`);
+  if (novnc) brokerTomlLines.push(`novnc_url = ${JSON.stringify(novnc)}`);
+  list.push({ name: "broker.toml", label: "broker.toml（单一事实源）", content: brokerTomlLines.join("\n") + "\n", secret: false, executable: false });
+
   if (hostOs === "windows") {
     const watchArgs = [
-      `  -BindAddr '${bindAddr}'`,
+      `  -ConfigFile '.\\broker.toml'`,
       `  -CdpPort ${cdpPort}`,
       `  -ProfileDir '${profileDir}'`,
-      `  -TokenFile '${tokenFile}'`,
-      `  -StateDir '${stateDir}'`,
-      `  -MaxConcurrency ${maxConc}`,
-      `  -DefaultTtlSec ${ttl}`,
       `  -LogDir '${logDir}'`,
       `  -MaxLogMB ${logMaxMb}`,
       `  -BrokerLogLevel '${logLevel}'`
     ];
-    if (allowCidrs) watchArgs.push(`  -AllowCidrs '${allowCidrs}'`);
     if (binPath) watchArgs.push(`  -GemlatchBin '${binPath}'`);
-    if (webhook) watchArgs.push(`  -NotifyWebhook '${webhook}'`);
-    if (novnc) watchArgs.push(`  -NovncUrl '${novnc}'`);
     if (cfMode === "token") {
       watchArgs.push(`  -CloudflaredTokenFile '${cfTokenFile}'`);
     } else if (cfMode === "named") {
@@ -760,18 +819,13 @@ function buildHostArtifacts() {
     list.push({ name: "run-broker-host.ps1", label: "Windows 启动脚本 (.ps1)", content: psStart, secret: false, executable: false });
 
     const taskArgs = [
-      `  -BindAddr '${bindAddr}'`,
+      `  -ConfigFile '.\\broker.toml'`,
       `  -CdpPort ${cdpPort}`,
       `  -ProfileDir '${profileDir}'`,
-      `  -MaxConcurrency ${maxConc}`,
-      `  -DefaultTtlSec ${ttl}`,
       `  -LogDir '${logDir}'`,
       `  -BrokerLogLevel '${logLevel}'`
     ];
-    if (allowCidrs) taskArgs.push(`  -AllowCidrs '${allowCidrs}'`);
     if (binPath) taskArgs.push(`  -GemlatchBin '${binPath}'`);
-    if (webhook) taskArgs.push(`  -NotifyWebhook '${webhook}'`);
-    if (novnc) taskArgs.push(`  -NovncUrl '${novnc}'`);
     if (cfMode === "token") taskArgs.push(`  -CloudflaredTokenFile '${cfTokenFile}'`);
     if (cfMode === "named") taskArgs.push(`  -CloudflaredTunnelName '${cfTunnelName}'`);
 
@@ -786,22 +840,6 @@ function buildHostArtifacts() {
     ].join("\n");
     list.push({ name: "install-broker-autostart.ps1", label: "Windows 开机自启注册 (.ps1)", content: psTask, secret: false, executable: false });
   } else {
-    const brokerCmd = [
-      `${binPath} broker`,
-      `  --bind ${bindAddr}`,
-      `  --cdp-port ${cdpPort}`,
-      `  --token-file "${tokenFile}"`,
-      `  --state-dir "${stateDir}"`,
-      `  --max-concurrency ${maxConc}`,
-      `  --default-ttl-sec ${ttl}`,
-      `  --log-level ${logLevel}`,
-      `  --log-file "${logDir}/broker.log"`,
-      `  --log-max-mb ${logMaxMb}`
-    ];
-    if (allowCidrs) brokerCmd.push(`  --allow-cidrs "${allowCidrs}"`);
-    if (webhook) brokerCmd.push(`  --notify-webhook "${webhook}"`);
-    if (novnc) brokerCmd.push(`  --novnc-url "${novnc}"`);
-
     const systemdUnit = [
       "[Unit]",
       "Description=GemLatch Remote Chrome CDP Broker",
@@ -810,7 +848,7 @@ function buildHostArtifacts() {
       "",
       "[Service]",
       "Type=simple",
-      `ExecStart=${brokerCmd.map(s => s.trim()).join(" ")}`,
+      `ExecStart=${binPath} broker --config %h/.config/gemlatch/broker.toml`,
       "Restart=always",
       "RestartSec=5",
       "NoNewPrivileges=true",
@@ -825,7 +863,8 @@ function buildHostArtifacts() {
       "# Generated by GemLatch Setup Studio (Linux Chrome Host + Cloudflare)",
       "set -euo pipefail",
       "",
-      `mkdir -p "${logDir}" "${stateDir}" "$HOME/.config/systemd/user"`,
+      `mkdir -p "${logDir}" "${stateDir}" "$HOME/.config/gemlatch" "$HOME/.config/systemd/user"`,
+      "cp ./broker.toml \"$HOME/.config/gemlatch/broker.toml\"",
       "cp ./gemlatch-broker.service \"$HOME/.config/systemd/user/gemlatch-broker.service\"",
       "systemctl --user daemon-reload",
       "systemctl --user enable --now gemlatch-broker.service",
@@ -834,7 +873,7 @@ function buildHostArtifacts() {
       `CDP_PORT=${cdpPort} PROFILE_DIR="${profileDir}" ./scripts/start-chrome.sh &`,
       "",
       cfMode === "token"
-        ? `# Install/run Cloudflare Tunnel via Dashboard Token:\n# sudo cloudflared service install "$(cat "${cfTokenFile}")"\ncloudflared tunnel run --token "$(cat "${cfTokenFile}")"`
+        ? `# Recommended: install Cloudflare Tunnel as a system service (zero custom supervisor needed):\n# sudo cloudflared service install "$(cat "${cfTokenFile}")"\ncloudflared tunnel run --token "$(cat "${cfTokenFile}")"`
         : cfMode === "named"
         ? `# Run Cloudflare Named Tunnel with generated config.yml:\ncloudflared tunnel --config ./cloudflared-config.yml run ${cfTunnelName}`
         : cfMode === "quick"
@@ -882,10 +921,31 @@ function buildHostArtifacts() {
   } else {
     wsLines.push(`# broker_token_file = "~/.config/gemlatch/broker.token"`);
   }
+  if (cfAccessId) wsLines.push(`cf_access_client_id = ${JSON.stringify(cfAccessId)}`);
+  if (cfAccessSecret) wsLines.push(`cf_access_client_secret = ${JSON.stringify(cfAccessSecret)}`);
   wsLines.push(`client_id = "dev-workstation-01"`);
   wsLines.push(`log_level = "${logLevel}"`);
   wsLines.push(`log_max_mb = ${logMaxMb}`);
-  list.push({ name: "workstation-config.toml", label: "配套开发机 config.toml", content: wsLines.join("\n"), secret: Boolean(brokerToken), executable: false });
+  list.push({ name: "workstation-config.toml", label: "配套开发机 config.toml", content: wsLines.join("\n"), secret: Boolean(brokerToken || cfAccessSecret), executable: false });
+
+  const pairingInput = document.getElementById("pairingCmdPreview");
+  if (pairingInput) {
+    if (brokerToken) {
+      const bundleObj = { broker_url: primaryUrl, broker_token: brokerToken, log_level: logLevel, log_max_mb: logMaxMb };
+      if (fallbackUrl) bundleObj.broker_fallback_url = fallbackUrl;
+      if (cfAccessId) bundleObj.cf_access_client_id = cfAccessId;
+      if (cfAccessSecret) bundleObj.cf_access_client_secret = cfAccessSecret;
+      const bytes = new TextEncoder().encode(JSON.stringify(bundleObj));
+      let binStr = "";
+      bytes.forEach(b => { binStr += String.fromCharCode(b); });
+      const b64url = btoa(binStr).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      pairingInput.value = `gemlatch config import "gemlatch1:${b64url}"`;
+    } else {
+      pairingInput.value = "";
+    }
+  }
+  const tailPathEl = document.getElementById("tail_log_path");
+  if (tailPathEl && !tailPathEl.value) tailPathEl.value = logFilePath;
 
   return list;
 }
@@ -917,6 +977,8 @@ function renderWorkstation() {
   strField("broker_fallback_url", "w_broker_fallback_url");
   strField("broker_token", "w_broker_token");
   strField("broker_token_file", "w_broker_token_file");
+  strField("cf_access_client_id", "w_cf_access_id");
+  strField("cf_access_client_secret", "w_cf_access_secret");
   strField("client_id", "w_client_id");
   strField("mention", "w_mention");
   strField("ui_mode", "w_ui_mode");
@@ -964,6 +1026,8 @@ function syncFromHostToWorkstation() {
   document.getElementById("w_broker_fallback_url").value =
     (bindMode === "dual" && (cfMode === "token" || cfMode === "named")) ? `http://${lanIp}:${brokerPort}` : "";
   if (val("h_token")) document.getElementById("w_broker_token").value = val("h_token");
+  if (val("cf_access_id")) document.getElementById("w_cf_access_id").value = val("cf_access_id");
+  if (val("cf_access_secret")) document.getElementById("w_cf_access_secret").value = val("cf_access_secret");
   document.getElementById("w_log_level").value = val("h_log_level");
   document.getElementById("w_log_max_mb").value = val("h_log_max_mb");
   renderWorkstation();
@@ -1005,6 +1069,8 @@ async function detectEnv() {
       setIf("w_broker_fallback_url", c.broker_fallback_url);
       setIf("w_broker_token", c.broker_token);
       setIf("w_broker_token_file", c.broker_token_file);
+      setIf("w_cf_access_id", c.cf_access_client_id);
+      setIf("w_cf_access_secret", c.cf_access_client_secret);
       setIf("w_client_id", c.client_id);
       setIf("w_mention", c.mention);
       setIf("w_ui_mode", c.ui_mode);
@@ -1043,6 +1109,52 @@ async function generateBrokerToken() {
   }
 }
 
+async function launchChrome() {
+  const port = parseInt(val("h_cdp_port") || "9222", 10);
+  try {
+    const res = await apiPost("/api/launch-chrome", { cdp_port: port, profile_dir: val("h_profile_dir") || null });
+    toast(res.ok ? `已启动专用 Chrome (PID ${res.pid}, CDP ${res.cdp_port})` : `启动失败：${res.error}`);
+  } catch (e) {
+    toast("启动 Chrome 失败：" + e.message);
+  }
+}
+
+async function checkGeminiLogin() {
+  const port = parseInt(val("h_cdp_port") || "9222", 10);
+  try {
+    const res = await apiPost("/api/check-gemini-login", { cdp_port: port });
+    if (!res.ok) {
+      toast("CDP 不可达：" + res.error);
+      return;
+    }
+    const msg = res.status === "ready"
+      ? `Gemini Web 已就绪（${res.gemini_tabs} 个标签页）`
+      : res.status === "login_required"
+      ? "检测到 Google 登录页，请在弹出的 Chrome 窗口中完成登录"
+      : `CDP 正常（${res.total_targets} 个标签页），但未打开 gemini.google.com`;
+    toast(msg);
+  } catch (e) {
+    toast("登录态检测失败：" + e.message);
+  }
+}
+
+async function tailHostLog() {
+  const path = val("tail_log_path");
+  const out = document.getElementById("tailLogOutput");
+  try {
+    const res = await apiPost("/api/tail-log", { path, lines: 80 });
+    if (!res.ok) {
+      out.textContent = "读取失败：" + res.error;
+    } else if (!res.exists) {
+      out.textContent = `日志文件尚未生成：${res.path}`;
+    } else {
+      out.textContent = (res.lines || []).join("\n") || "（日志文件为空）";
+    }
+  } catch (e) {
+    out.textContent = "读取失败：" + e.message;
+  }
+}
+
 async function testCdp() {
   const port = parseInt(val("h_cdp_port") || "9222", 10);
   try {
@@ -1061,7 +1173,9 @@ async function testBrokerConn() {
     const res = await apiPost("/api/test-broker", {
       broker_url: val("w_broker_url"),
       broker_token: val("w_broker_token"),
-      broker_token_file: val("w_broker_token_file")
+      broker_token_file: val("w_broker_token_file"),
+      cf_access_client_id: val("w_cf_access_id") || null,
+      cf_access_client_secret: val("w_cf_access_secret") || null
     });
     box.textContent = res.ok
       ? `连接成功！版本: ${res.health.version} | CDP: ${res.health.cdp_reachable ? "可达" : "不可达"} (端口 ${res.health.cdp_port}) | 活跃会话: ${(res.health.active_sessions || []).length}`
@@ -1080,6 +1194,8 @@ async function saveWorkstationConfig() {
       broker_fallback_url: val("w_broker_fallback_url") || null,
       broker_token: val("w_broker_token") || null,
       broker_token_file: val("w_broker_token_file") || null,
+      cf_access_client_id: val("w_cf_access_id") || null,
+      cf_access_client_secret: val("w_cf_access_secret") || null,
       client_id: val("w_client_id") || null,
       mention: val("w_mention") || null,
       ui_mode: val("w_ui_mode") || null,

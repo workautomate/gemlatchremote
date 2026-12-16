@@ -161,6 +161,23 @@ pub(super) enum Commands {
     Imagine(ImagineArgs),
     /// Launch the loopback-only Web Configuration UI (Windows & Linux, Cloudflare-first).
     Setup(SetupArgs),
+    /// Manage workstation configuration (e.g. import a pairing bundle from `gemlatch setup`).
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum ConfigAction {
+    /// Import a `gemlatch1:...` pairing bundle into `~/.config/gemlatch/config.toml` and `broker.token`.
+    Import {
+        /// Pairing bundle string (`gemlatch1:<base64url>`).
+        bundle: String,
+        /// Optional workstation client_id override (defaults to existing value or hostname).
+        #[arg(long)]
+        client_id: Option<String>,
+    },
 }
 
 #[derive(Args)]
