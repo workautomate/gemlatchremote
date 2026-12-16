@@ -9,8 +9,8 @@
 | 角色 | 运行位置 | 职责 | 安全红线 |
 |---|---|---|---|
 | **专用 Chrome 服务器（Chrome Host）** | 常驻 Linux 桌面 / Windows 主机（配 VNC/RDP 便于人工审批） | 运行已登录个人 Google 账号的 Chrome（`127.0.0.1:9222`）+ `gemlatch broker`（监听本机回环 `127.0.0.1:3007`）；负责全局 FIFO 槽位互斥、跨机模型冷却、临时附件中转与防爆破鉴权 | Chrome CDP **永不暴露到网络**；Broker 仅绑定 `127.0.0.1:3007` 经 `cloudflared` 或 `Caddy` 终结 HTTPS，且**不接触任何开发机代码或 Git 仓库** |
-| **公网 HTTPS 反代入口** | **`cloudflared`（Cloudflare Tunnel）** 或 **`Caddy`** | ① 为专用 Chrome 服务器的 Broker（`127.0.0.1:3007`）提供 HTTPS 入口；② 将 Gemini Web 发出的官方 Streamable HTTP MCP 回调转发到对应开发机的 `3006` 端口 | Broker 仅放行 `/broker/v1/*`；MCP 入口仅放行 `/mcp/*`，禁止暴露 `/local/*`、`/health`、`/abort` |
-| **开发机（Workstation A / B / N）** | 任意电脑（无需浏览器） | 运行本地 AI Coding Agent + 本地 `gemlatch --enable-delegate` 网关；执行 `gemlatch delegate --broker-url https://...` 派单、本地验收与 Worktree 隔离交付 | 所有源码读写、沙箱、密钥脱敏、子进程环境变量清洗、原子快照与回滚均在开发机本机完成 |
+| **公网 HTTPS 反代入口** | **`cloudflared`（Cloudflare Tunnel）** 或 **`Caddy`** | ① 为专用 Chrome 服务器的 Broker（`127.0.0.1:3007`）提供 HTTPS 入口；② 放行 `/mcp/*` 后可启用 **Reverse MCP Hub（推荐，开发机免架设隧道）**，由 Broker 反向路由至对应开发机；亦可兼容传统独立 MCP 反代 | 仅放行 `/broker/v1/*` 与 `/mcp/*`，双密钥隔离（`broker.token` vs `hub-mcp.key`），禁止暴露 `/local/*`、`/health`、`/abort` |
+| **开发机（Workstation A / B / N）** | 任意电脑（无需浏览器、无需公网隧道） | 运行本地 AI Coding Agent + 本地 `gemlatch --enable-delegate --connect-broker` 网关；执行 `gemlatch delegate` 派单、本地验收与 Worktree 隔离交付 | 所有源码读写、沙箱、密钥脱敏、子进程环境变量清洗、原子快照与回滚均在开发机本机完成 |
 
 ---
 
@@ -21,25 +21,33 @@
    * 在专用 Chrome 服务器的调试 Chrome 中登录 Gemini Web，确认左侧 Preferences 下可见 `</> Developer Mode`。
 2. **反代与 HTTPS 暴露方式（二选一：`cloudflared` 或 `Caddy`）**：
    * `gemlatch broker` 默认仅监听 `127.0.0.1:3007`，由同机 `cloudflared` 或 `Caddy` 负责终结 TLS/HTTPS 并转发到 `127.0.0.1:3007`。
-   * 开发机端原生支持 `--broker-url https://...`（底层复用系统自带的 `curl` 完成 TLS 握手，Bearer Token 通过 `0600` 临时 `-K` 配置文件传递，绝不出现在命令行进程列表中）。
-   * **禁止将 Broker 明文端口直接暴露到公网**；若 `--bind` 非回环地址，Broker 启动时会打印安全警告。
+   * 开发机端 `BrokerClient` 内置原生 `reqwest`（`rustls` + HTTP/2 连接池），零外部 `curl` / OpenSSL 依赖，原生支持 `https://`、Cloudflare Access Service Token 与全双工 `wss://` Reverse MCP Hub 反向隧道。
+   * **禁止将 Broker 明文端口直接暴露到公网**；若 `--bind` 非回环地址（如局域网直连双活），请务必配合 `--allow-cidrs` 限制来源网段。
 3. **获取预编译二进制**：
-   * 从 GitHub Actions 构建产物直接下载三平台可执行文件（`windows-x86_64`、`linux-x86_64` 静态 musl、`macos-aarch64`）：
+   * 从 [GitHub Releases](https://github.com/workautomate/gemlatchremote/releases/latest) 直接下载四平台预编译归档（`windows-x86_64`、`linux-x86_64` 静态 musl、`linux-aarch64` 静态 musl、`macos-aarch64`）并校验 `SHA256SUMS.txt`：
      ```bash
-     gh run list -R workautomate/gemlatchremote --branch main --limit 3
-     gh run download <RUN_ID> -R workautomate/gemlatchremote
+     gh release download -R workautomate/gemlatchremote --pattern '*linux-x86_64*' --pattern 'SHA256SUMS.txt'
      ```
 
 ---
 
 ## 3. 第一步：配置专用 Chrome 服务器（Chrome Host）
 
-### 3.1 启动带本地回环 CDP 的 Chrome
-Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环（默认即 `127.0.0.1`）：
+### 3.1 启动带本地回环 CDP 的 Chrome（支持多 Profile 扫描与交互选择）
+Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环（默认即 `127.0.0.1`）。亦可在宿主机直接运行 `gemlatch setup` 打开本地可视化配置中心，一站式扫描 Profile、拉起 Chrome、配置 Cloudflare Tunnel 并导出开发机单行配对命令。
 
+* **跨平台内置子命令（推荐，`v0.8.1+`）**：
+  ```bash
+  # 扫描独立 --user-data-dir 下全部已登录 Profile（名称、邮箱、上次使用标记）
+  gemlatch chrome profiles
+
+  # 交互式选择 Profile 并启动回环 CDP Chrome（也可用 --profile "Profile 1" 直接指定）
+  gemlatch chrome start --pick
+  ```
 * **Linux / macOS（推荐使用内置脚本）**：
   ```bash
-  ./scripts/start-chrome.sh
+  ./scripts/start-chrome.sh --pick
+  # 或指定具体 Profile：./scripts/start-chrome.sh --profile "Profile 1"
   ```
   或手动运行：
   ```bash
@@ -47,21 +55,22 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
     --remote-debugging-address=127.0.0.1 \
     --remote-debugging-port=9222 \
     --user-data-dir="$HOME/.gemlatch-chrome-profile" \
+    --profile-directory="Default" \
     "https://gemini.google.com/app"
   ```
 * **Windows (PowerShell，推荐使用内置脚本体系)**：
   ```powershell
-  # 1) 启动专用独立 Profile 的 Chrome（内置防后台节流、僵尸进程精准清理、每秒自动检测登录态）
-  .\scripts\start-chrome.ps1 -WaitForLogin
+  # 1) 扫描并交互选择独立 Profile 启动 Chrome（内置防后台节流、僵尸进程精准清理、每秒自动检测登录态）
+  .\scripts\start-chrome.ps1 -PickProfile -WaitForLogin
 
   # 2) 单次前台启动 Broker（或直接用下方看门狗统一托管）
-  .\scripts\start-broker.ps1 -AutoStartChrome
+  .\scripts\start-broker.ps1 -AutoStartChrome -ProfileName "Profile 1"
 
   # 3) 推荐：启动自愈看门狗（统一守护 Chrome CDP + Broker + 可选 cloudflared，带退避抖动与日志轮转）
-  .\scripts\watch-gemlatch.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
+  .\scripts\watch-gemlatch.ps1 -ProfileName "Profile 1" -CloudflaredTunnelName "<你的Tunnel名>"
 
   # 4) 可选：注册 Windows 登录自启计划任务（自动解除默认 3 天中止与电池供电限制）
-  .\scripts\install-windows-task.ps1 -CloudflaredTunnelName "<你的Tunnel名>"
+  .\scripts\install-windows-task.ps1 -ProfileName "Profile 1" -CloudflaredTunnelName "<你的Tunnel名>"
   ```
   > 详细容错机制与同类项目对比参见 [故障稳定性与 Windows 宿主机改进方案](./resilience-improvement-plan.md) 与 [GitHub 同类项目调研](./github-ecosystem-research.md)。
 
@@ -91,10 +100,12 @@ Chrome 136+ 强制要求独立的 `--user-data-dir`，且仅绑定本机回环�
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
+| `--config <PATH>` | 无 | 声明式 `broker.toml` 配置文件路径（推荐由 `gemlatch setup` 自动生成） |
 | `--bind <IP:PORT>` | `127.0.0.1:3007` | 监听地址；仅走本机 `cloudflared`/`Caddy` 时保持 `127.0.0.1:3007`，如需同时开放局域网直连可设为 `0.0.0.0:3007` 并配合 `--allow-cidrs` |
 | `--allow-cidrs <CIDRS>` | 空（不限） | 局域网直连来源网段白名单（逗号分隔，如 `192.168.0.0/16,10.0.0.0/8`，支持 `GEMLATCH_BROKER_ALLOW_CIDRS`）；本机回环 `127.0.0.1`/`::1` 始终放行以兼容同机反代，未命中网段的非回环直连返回 `403` |
 | `--cdp-port <PORT>` | `9222` | 本机 Chrome 回环 CDP 端口 |
-| `--token-file <PATH>` | `.runtime/broker.token` | 43 位 Bearer Token 文件路径（不存在时自动生成 `0600`） |
+| `--token-file <PATH>` | `.runtime/broker.token` | 43 位 Bearer Token 文件路径（用于 `/broker/v1/*` 与 `/broker/v1/agent-ws`，不存在时自动生成 `0600`） |
+| `--hub-mcp-key-file <PATH>` | `.runtime/hub-mcp.key` | Reverse MCP Hub 独立 43 位密钥路径（仅用于 Gemini Web 回调 `/mcp/<hub_key>`，不存在时自动生成 `0600`） |
 | `--state-dir <DIR>` | `.runtime/broker` | 存放跨机冷却表 `cooldowns.json` 与临时附件目录（`0700`） |
 | `--selectors <PATH>` | 内置 | 可选自定义 Gemini Web DOM 选择器覆盖文件 |
 | `--max-concurrency <N>` | `1` | 最大并发浏览器槽位数（建议保持 `1` 避免多标签页争抢焦点） |
@@ -119,23 +130,24 @@ Broker 服务端（`127.0.0.1:3007`）和开发机 MCP 网关（`127.0.0.1:3006`
      - hostname: broker.example.com
        path: ^/broker/v1/.*
        service: http://127.0.0.1:3007
+     # 启用 Reverse MCP Hub（开发机 --connect-broker 免隧道）时同时放行 /mcp/*：
+     - hostname: broker.example.com
+       path: ^/mcp/.*
+       service: http://127.0.0.1:3007
      - service: http_status:404
    ```
-   > 安全要点：仅放行 `^/broker/v1/.*`，Broker 侧会自动读取 `CF-Connecting-IP` 执行 IP 级防爆破封禁；可在 Cloudflare Access 中再叠加一层 Service Token 或 IP 白名单。
+   > 安全要点：仅放行 `^/broker/v1/.*` 与 `^/mcp/.*`，Broker 侧通过 `broker.token` 与 `hub-mcp.key` 双密钥隔离，并自动读取 `CF-Connecting-IP` 执行 IP 级防爆破封禁；可在 Cloudflare Access 中再叠加一层 Service Token 或 IP 白名单。
 
-2. **开发机（暴露 MCP 回调入口）**：
-   在开发机上运行 Named Tunnel（仅放行 `/mcp/*`）或临时隧道：
-   ```bash
-   cloudflared tunnel --url http://127.0.0.1:3006
-   ```
+2. **开发机（推荐免隧道：`--connect-broker`）**：
+   启用 Reverse MCP Hub 后，**开发机无需运行任何 `cloudflared` / `ngrok` 隧道**，直接启动 `gemlatch --root <REPO> --enable-delegate --connect-broker` 即可主动出站连接 `wss://broker.example.com/broker/v1/agent-ws`。若仍需传统独立隧道模式，也可继续在开发机运行 `cloudflared tunnel --url http://127.0.0.1:3006`。
 
 ### 方案 B：`Caddy`（自有公网域名 / VPS，自动申请并续期 HTTPS 证书）
 
-1. **Chrome 服务器（暴露 Broker）**：
+1. **Chrome 服务器（暴露 Broker + Reverse MCP Hub 统一入口）**：
    ```caddyfile
    broker.example.com {
-       @broker path /broker/v1/*
-       handle @broker {
+       @allowed path /broker/v1/* /mcp/*
+       handle @allowed {
            reverse_proxy 127.0.0.1:3007 {
                flush_interval -1
            }
@@ -171,12 +183,12 @@ Broker 服务端（`127.0.0.1:3007`）和开发机 MCP 网关（`127.0.0.1:3006`
    ```
    > 安全要点：务必只放行 `/broker/v1/*` 和 `/mcp/*`，其他路径统一返回 `404`，确保开发机 `/local/*` 控制面永不暴露。`flush_interval -1` 可避免 Streamable HTTP 响应被缓冲延迟。
 
-### 在 Gemini Web Developer Mode 注册每台开发机
-在专用 Chrome 的 Gemini Web 中进入 `Preferences` → `</> Developer Mode`，为每台开发机添加一个 Custom MCP App：
-* 开发机 A：名称填 `pc-a`，URL 填 `https://<你的公网域名>/pc-a/mcp/<开发机A的secret.key>`，协议选 `Streamable HTTP`。
-* 开发机 B：名称填 `pc-b`，URL 填 `https://<你的公网域名>/pc-b/mcp/<开发机B的secret.key>`，协议选 `Streamable HTTP`。
+### 在 Gemini Web Developer Mode 注册 Custom MCP App
+在专用 Chrome 的 Gemini Web 中进入 `Preferences` → `</> Developer Mode`：
+* **Reverse MCP Hub 模式（推荐，只需注册一个固定 App）**：名称填 `gemlatch`，URL 填 `https://broker.example.com/mcp/<hub-mcp.key>`（协议选 `Streamable HTTP`），Broker 会自动按 `Mcp-Session-Id` 与当前活跃槽位路由到对应开发机；如需多机并发固定绑定，也可使用 `https://broker.example.com/mcp/by-client/<client_id>/<hub-mcp.key>`。
+* **传统每机独立入口模式**：为每台开发机分别添加 `pc-a` / `pc-b`（URL 为 `https://<你的公网域名>/pc-a/mcp/<开发机A的secret.key>`）。
 
-> 提示：网关开启 `--enable-delegate` 后工具数为 `10` 个（加 `--enable-shell-exec` 为 `11` 个）。如果从旧配置切换工具数，需在 Developer Mode 页面点击保存刷新一次工具列表。
+> 提示：默认安全模式工具数为 `12` 个，开启 `--enable-delegate` 后为 `14` 个（加 `--enable-shell-exec` 为 `15` 个，再加 `--enable-read-image` 为 `16` 个）。如果切换了工具开关，需在 Developer Mode 页面点击保存刷新一次工具列表。
 
 ---
 
@@ -189,19 +201,24 @@ Broker 服务端（`127.0.0.1:3007`）和开发机 MCP 网关（`127.0.0.1:3006`
   --allowlist /path/to/allowlist.toml \
   --key-file /path/to/secret.key \
   --port 3006 \
-  --enable-delegate
+  --enable-delegate \
+  --connect-broker
 ```
-> 注意：`allowlist.toml` 与 `secret.key` 必须放在 `--root` 仓库目录之外，否则网关会按安全策略拒绝启动。
+> 注意：`allowlist.toml` 与 `secret.key` 必须放在 `--root` 仓库目录之外，否则网关会按安全策略拒绝启动。启用 `--connect-broker`（或在 `config.toml` 中设 `connect_broker = true`）后，开发机会自动通过出站 WSS 注册到 Broker，无需自建隧道。
 
-### 5.2 配置默认连接参数（推荐使用 `config.toml`）
-`delegate`、`delegate-batch` 与 `doctor` 均按 **`CLI 参数 > 环境变量 > ~/.config/gemlatch/config.toml`** 优先级读取配置，无需每次在命令行重复传入。
+### 5.2 配置默认连接参数（推荐使用单行配对或 `config.toml`）
+若宿主机使用了 `gemlatch setup`，开发机只需执行一行命令即可完成 Token 与 `config.toml` 合并导入：
+```bash
+gemlatch config import "gemlatch1:..."
+```
 
-创建 `~/.config/gemlatch/config.toml`（Windows 为 `%USERPROFILE%\.config\gemlatch\config.toml`）：
+也可手动编辑 `~/.config/gemlatch/config.toml`（Windows 为 `%USERPROFILE%\.config\gemlatch\config.toml`），`gemlatch` 按 **`CLI 参数 > 环境变量 > ~/.config/gemlatch/config.toml`** 优先级读取配置：
 ```toml
 broker_url = "https://broker.example.com"
 broker_token_file = "~/.config/gemlatch/broker.token"
-mention = "pc-a"
+mention = "gemlatch"
 client_id = "pc-a-linux"
+connect_broker = true
 # 可选默认门禁：
 # ui_mode = "task"
 # web_model = "Pro,Thinking"

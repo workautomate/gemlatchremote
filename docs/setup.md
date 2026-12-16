@@ -5,9 +5,9 @@
 **The main Gemini Web prerequisite is an English interface**: set your Google Account language to **English (United States)** and reload Gemini Web before looking for Developer Mode.
 
 - **Rust Toolchain**: Rust `1.96+` (Edition `2024`; required only when building from source — prebuilt releases do not need Rust).
-- **Public HTTPS Tunnel CLI**: [ngrok](https://ngrok.com/) (**recommended** — includes a free static domain on signup and avoids Cloudflare rate limits during frequent tool calls) or [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) in `PATH` (or placed in the extraction/repo root on Windows).
+- **Public HTTPS Tunnel CLI**: [ngrok](https://ngrok.com/) (**recommended** for single-machine setups — includes a free static domain on signup) or [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) in `PATH`. **Multi-machine Reverse MCP Hub option (`v0.8.0+`)**: when using a dedicated Chrome Broker host (`gemlatch broker`), workstations can connect outbound via `--connect-broker` with **zero per-workstation tunnel**; see [remote-broker-guide.md](remote-broker-guide.md).
 - **Gemini Web Account**: use a personal Google account, enable Gemini Apps Activity / History, and check for Developer Mode (`gemini.google.com/devmode`). See [Google's Custom Connected Apps documentation](https://support.google.com/gemini/answer/17209137).
-- **Subagent Delegation (optional)**: Chrome started with loopback `--remote-debugging-port=9222` and a dedicated `--user-data-dir=<path>` (since Chrome 136, the default profile silently ignores `--remote-debugging-port`; sign in once in that profile).
+- **Subagent Delegation (optional)**: Chrome started with loopback `--remote-debugging-port=9222` and a dedicated `--user-data-dir=<path>` (since Chrome 136, the default profile silently ignores `--remote-debugging-port`; sign in once in that profile). Use `gemlatch chrome profiles` / `gemlatch chrome start --pick` (or `start-chrome.{ps1,sh}`) to scan and interactively select profiles inside the dedicated `--user-data-dir`.
 
 (Availability reference: US region and age 18+ may affect access. Check whether Developer Mode is actually available for your account; the language setting alone does not guarantee access.)
 
@@ -15,12 +15,13 @@
 
 ### 1. Prebuilt Releases (Unzip and Run)
 
-Download the matching archive from [GitHub Releases](https://github.com/DicSeek/gemlatch/releases/latest) (each archive contains a single top-level directory) and verify integrity with `SHA256SUMS.txt`:
+Download the matching archive from [GitHub Releases](https://github.com/workautomate/gemlatchremote/releases/latest) (each archive contains a single top-level directory) and verify integrity with `SHA256SUMS.txt`:
 
 | Platform | Archive | How to start |
 |---|---|---|
-| Windows (x86_64) | `gemlatch-<version>-windows-x86_64.zip` | Double-click `start.bat` (reuses last workspace or prompts for a path; invokes `scripts\start.ps1` with `-ExecutionPolicy Bypass`) |
-| Linux (x86_64) | `gemlatch-<version>-linux-x86_64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
+| Windows (x86_64) | `gemlatch-<version>-windows-x86_64.zip` | Double-click `start.bat` (or run `gemlatch setup` for the visual Broker/Host Setup Studio) |
+| Linux (x86_64, static musl) | `gemlatch-<version>-linux-x86_64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
+| Linux (ARM64, static musl) | `gemlatch-<version>-linux-aarch64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
 | macOS (Apple Silicon) | `gemlatch-<version>-macos-aarch64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
 
 Portable & key-file note: manual CLI (`--key-file ./secret.key`, or omitted to default to `secret.key` next to the binary) **auto-generates** a 256-bit key file on first run (`0600` on Linux/macOS); Windows `start.bat` / `scripts/start.ps1` stores generated runtime files under `.runtime/secret.key`. `scripts/start.ps1` (and `start.bat`) defaults to `-Tunnel auto` (prefers `ngrok` if installed, else falls back to `cloudflared`), and also accepts `-Tunnel ngrok` or `-Tunnel cloudflared`.
@@ -32,8 +33,8 @@ Portable & key-file note: manual CLI (`--key-file ./secret.key`, or omitted to d
 ### 2. Build from Source (Optional)
 
 ```powershell
-git clone https://github.com/DicSeek/gemlatch.git
-cd gemlatch
+git clone https://github.com/workautomate/gemlatchremote.git
+cd gemlatchremote
 cargo build --release --locked
 ```
 
@@ -68,6 +69,8 @@ On startup, `start.ps1` generates/reuses `.runtime/secret.key`, launches the sel
 
 ```bash
 ./target/release/gemlatch --root /path/to/your/project --allowlist ./allowlist.toml --key-file ./secret.key --host 127.0.0.1 --port 3006 --enable-delegate
+# Optional Reverse MCP Hub mode (zero per-workstation tunnel, connects outbound to a remote gemlatch broker):
+./target/release/gemlatch --root /path/to/your/project --allowlist ./allowlist.toml --enable-delegate --connect-broker
 # Optional cross-directory browsing/editing without delegation:
 ./target/release/gemlatch --unrestricted-fs --root /path/to/projects --allowlist ./allowlist.toml
 ```
