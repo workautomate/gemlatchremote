@@ -346,7 +346,7 @@ def _run(args):
             assert flag in help_result.stdout
         log("CLI --help -> 0; all 7 flags present")
         _verify_dual_mode(args.exe, log, args.allowlist)
-        _verify_setup_and_broker_smoke(args.exe, log)
+        _verify_setup_and_broker_smoke(args.exe, log, args.allowlist)
         log("PASS: executable + workspace HTTP/MCP checks and isolated shell_exec mode checks; no Gemini/browser/cloud connection claimed")
         return 0
     except Exception as error:
@@ -357,7 +357,7 @@ def _run(args):
         args.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _verify_setup_and_broker_smoke(exe, log):
+def _verify_setup_and_broker_smoke(exe, log, allowlist):
     with tempfile.TemporaryDirectory(prefix="gemlatch-setup-broker-smoke-") as directory:
         base = Path(directory)
         setup_port = _free_port()
@@ -441,7 +441,7 @@ def _verify_setup_and_broker_smoke(exe, log):
             extra_ref = base / "extra-ref"
             extra_ref.mkdir()
             (extra_ref / "note.txt").write_text("hello", encoding="utf-8")
-            gw_allowlist = _repo_allowlist(exe)
+            gw_allowlist = allowlist
             gw_key = base / "hub-local.key"
             gw_port = _free_port()
             gw_proc = subprocess.Popen(
