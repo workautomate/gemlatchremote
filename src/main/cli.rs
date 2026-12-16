@@ -54,6 +54,9 @@ pub(super) struct Cli {
     /// Allow broad `extra_read_roots` (filesystem/drive/UNC roots or `$HOME`). Off by default.
     #[arg(long)]
     pub(super) allow_broad_read_root: bool,
+    /// Age-based retention window in hours for pre-write snapshots (default 72; 0 disables TTL pruning).
+    #[arg(long, default_value_t = gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS)]
+    pub(super) snapshot_retention_hours: u64,
     /// Disable pattern-based text redaction for this gateway invocation.
     #[arg(long)]
     pub(super) no_redact: bool,

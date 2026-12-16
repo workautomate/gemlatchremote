@@ -1020,6 +1020,15 @@ impl AgentTools {
         self
     }
 
+    pub fn with_snapshot_retention_hours(mut self, hours: u64) -> Self {
+        self.snapshots = self.snapshots.with_retention_hours(hours);
+        self
+    }
+
+    pub fn snapshot_retention_hours(&self) -> u64 {
+        self.snapshots.retention_hours()
+    }
+
     pub fn read_roots(&self) -> &[ReadRoot] {
         self.sandbox.read_roots()
     }
