@@ -28,6 +28,10 @@ jobs:
             platform: linux-x86_64
             binary: target/x86_64-unknown-linux-musl/release/gemlatch
             target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            binary: target/aarch64-unknown-linux-musl/release/gemlatch
+            target: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -38,7 +42,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+          if [ "$TARGET" = x86_64-unknown-linux-musl ] || [ "$TARGET" = aarch64-unknown-linux-musl ]; then
             sudo apt-get update
             sudo apt-get install -y musl-tools
           fi

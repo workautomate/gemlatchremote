@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 directory, expected_sha, expected_tag = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-platforms = {"windows-x86_64", "linux-x86_64", "macos-aarch64"}
+platforms = {"windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-aarch64"}
 checksums = []
 for receipt_path in directory.glob("*.verified.json"):
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -33,4 +33,4 @@ archives = {path.name for path in directory.iterdir() if path.name.endswith((".z
 if archives != {line.split("  ", 1)[1].strip() for line in checksums}:
     raise SystemExit("Unverified distribution archive present")
 (directory / "SHA256SUMS.txt").write_text("".join(sorted(checksums)), encoding="ascii")
-print("All three immutable archives match this SHA and tag")
+print("All four immutable archives match this SHA and tag")
