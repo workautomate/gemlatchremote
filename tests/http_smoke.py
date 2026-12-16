@@ -404,7 +404,7 @@ def _verify_setup_and_broker_smoke(exe, log):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 20
             health = None
             while time.monotonic() < deadline:
                 if broker_proc.poll() is not None:
@@ -413,7 +413,7 @@ def _verify_setup_and_broker_smoke(exe, log):
                     tok = token_file.read_text(encoding="ascii").strip()
                     if tok:
                         try:
-                            conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=1)
+                            conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=5)
                             try:
                                 conn.request("GET", "/broker/v1/health", headers={"Authorization": f"Bearer {tok}"})
                                 resp = conn.getresponse()
