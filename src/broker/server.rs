@@ -423,6 +423,7 @@ pub async fn run_broker_server(
             "/broker/v1/cooldowns",
             get(handle_get_cooldowns).post(handle_report_cooldown),
         )
+        .route("/broker/v1/log-level", post(handle_set_log_level))
         .layer(DefaultBodyLimit::max(MAX_BROKER_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -626,7 +627,26 @@ async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse
         active_sessions,
         queue_depth: state.waiting_count.load(Ordering::Relaxed),
         cooldowns: state.active_cooldowns(),
+        log_level: Some(crate::logging::max_level().as_str().to_ascii_lowercase()),
     }
+}
+
+async fn handle_set_log_level(
+    Json(req): Json<SetLogLevelRequest>,
+) -> Result<Json<SetLogLevelResponse>, (StatusCode, Json<BrokerErrorBody>)> {
+    let parsed = crate::logging::LogLevel::parse(&req.level).map_err(|msg| {
+        broker_err(StatusCode::BAD_REQUEST, "invalid_log_level", msg, None)
+    })?;
+    crate::logging::set_level(parsed);
+    let level_str = parsed.as_str().to_ascii_lowercase();
+    crate::log_info!(
+        target: "gemlatch::broker",
+        "runtime log level updated to '{level_str}'"
+    );
+    Ok(Json(SetLogLevelResponse {
+        ok: true,
+        log_level: level_str,
+    }))
 }
 
 async fn handle_health(State(state): State<Arc<BrokerState>>) -> Json<BrokerHealthResponse> {

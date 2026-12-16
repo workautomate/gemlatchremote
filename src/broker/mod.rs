@@ -11,10 +11,11 @@ pub mod server;
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use client::{
     BrokerClient, BrokerClientError, resolve_reachable_broker_url, retry_backoff_with_jitter,
+    set_default_cf_access,
 };
 pub use protocol::*;
 pub use server::run_broker_server;
@@ -137,6 +138,31 @@ pub struct BrokerConfig {
     pub notify_webhook: Option<String>,
     /// Optional operator remote-desktop/noVNC URL included in human-intervention alerts.
     pub novnc_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct BrokerFileConfig {
+    pub bind: Option<String>,
+    pub allow_cidrs: Option<Vec<String>>,
+    pub cdp_port: Option<u16>,
+    pub token_file: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    pub selectors: Option<PathBuf>,
+    pub max_concurrency: Option<usize>,
+    pub default_ttl_sec: Option<u64>,
+    pub notify_webhook: Option<String>,
+    pub novnc_url: Option<String>,
+    pub log_level: Option<String>,
+    pub log_file: Option<PathBuf>,
+    pub log_max_mb: Option<u64>,
+}
+
+/// Load a declarative `broker.toml` configuration file for `gemlatch broker`.
+pub fn load_broker_file_config(path: &Path) -> Result<BrokerFileConfig, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    toml::from_str::<BrokerFileConfig>(&raw)
+        .map_err(|e| format!("failed to parse {}: {e}", path.display()))
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

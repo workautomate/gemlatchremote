@@ -7,6 +7,7 @@
 
 use std::io::{self, Write};
 use std::process::Stdio;
+use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -21,6 +22,50 @@ use super::protocol::*;
 
 const MAX_RESPONSE_HEADERS: usize = 64 * 1024;
 const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
+
+static DEFAULT_CF_ACCESS: LazyLock<RwLock<(Option<String>, Option<String>)>> =
+    LazyLock::new(|| RwLock::new((None, None)));
+
+/// Configure process-wide Cloudflare Access Service Token headers attached to
+/// outgoing remote Broker requests (`CF-Access-Client-Id` & `CF-Access-Client-Secret`).
+pub fn set_default_cf_access(client_id: Option<&str>, client_secret: Option<&str>) {
+    let id = client_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let secret = client_secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(s) = &secret {
+        crate::logging::register_secret(s);
+    }
+    let mut guard = DEFAULT_CF_ACCESS
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = (id, secret);
+}
+
+fn current_default_cf_access() -> (Option<String>, Option<String>) {
+    let env_id = std::env::var("GEMLATCH_CF_ACCESS_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let env_secret = std::env::var("GEMLATCH_CF_ACCESS_CLIENT_SECRET")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if env_id.is_some() && env_secret.is_some() {
+        if let Some(s) = &env_secret {
+            crate::logging::register_secret(s);
+        }
+        return (env_id, env_secret);
+    }
+    DEFAULT_CF_ACCESS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
 
 #[derive(Debug, Error)]
 pub enum BrokerClientError {
@@ -77,6 +122,8 @@ pub struct BrokerClient {
     port: u16,
     base_path: String,
     token: String,
+    cf_access_client_id: Option<String>,
+    cf_access_client_secret: Option<String>,
 }
 
 impl BrokerClient {
@@ -115,13 +162,52 @@ impl BrokerClient {
         let (host, port) = parse_host_port(authority, default_port)
             .ok_or_else(|| BrokerClientError::InvalidUrl(raw_url.to_owned()))?;
         crate::logging::register_secret(&token_str);
+        let (cf_access_client_id, cf_access_client_secret) = current_default_cf_access();
         Ok(Self {
             use_tls,
             host,
             port,
             base_path,
             token: token_str,
+            cf_access_client_id,
+            cf_access_client_secret,
         })
+    }
+
+    /// Override Cloudflare Access Service Token headers for this client instance.
+    pub fn with_cf_access(
+        mut self,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> Self {
+        let id = client_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let secret = client_secret
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if let Some(s) = &secret {
+            crate::logging::register_secret(s);
+        }
+        self.cf_access_client_id = id;
+        self.cf_access_client_secret = secret;
+        self
+    }
+
+    pub async fn set_log_level(
+        &self,
+        level: &str,
+        timeout: Duration,
+    ) -> Result<SetLogLevelResponse, BrokerClientError> {
+        self.request_json(
+            "POST",
+            "/broker/v1/log-level",
+            Some(&SetLogLevelRequest {
+                level: level.to_owned(),
+            }),
+            timeout,
+        )
+        .await
     }
 
     pub async fn health(
@@ -323,6 +409,8 @@ impl BrokerClient {
         let host = self.host.clone();
         let port = self.port;
         let token = self.token.clone();
+        let cf_id = self.cf_access_client_id.clone();
+        let cf_secret = self.cf_access_client_secret.clone();
         let body_owned = body.map(str::to_owned);
         let path_owned = path.to_owned();
         let method_owned = method.to_owned();
@@ -341,6 +429,11 @@ impl BrokerClient {
                  Accept: application/json\r\n\
                  Connection: close\r\n"
             );
+            if let (Some(id), Some(secret)) = (&cf_id, &cf_secret) {
+                req.push_str(&format!(
+                    "CF-Access-Client-Id: {id}\r\nCF-Access-Client-Secret: {secret}\r\n"
+                ));
+            }
             if let Some(payload) = &body_owned {
                 req.push_str(&format!(
                     "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
@@ -390,6 +483,17 @@ impl BrokerClient {
             cfg_file,
             "header = \"Authorization: Bearer {escaped_token}\""
         )?;
+        if let (Some(id), Some(secret)) =
+            (&self.cf_access_client_id, &self.cf_access_client_secret)
+        {
+            let escaped_id = id.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped_secret = secret.replace('\\', "\\\\").replace('"', "\\\"");
+            writeln!(cfg_file, "header = \"CF-Access-Client-Id: {escaped_id}\"")?;
+            writeln!(
+                cfg_file,
+                "header = \"CF-Access-Client-Secret: {escaped_secret}\""
+            )?;
+        }
         cfg_file.flush()?;
 
         let max_time_sec = timeout.as_secs().max(1);

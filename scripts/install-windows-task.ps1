@@ -11,6 +11,7 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = 'GemLatchBrokerWatchdog',
+    [string]$ConfigFile = '',
     [string]$BindAddr = '127.0.0.1:3007',
     [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
@@ -55,6 +56,9 @@ $psArgs = @(
     '-CdpPort', $CdpPort.ToString(),
     '-ProfileDir', ('"{0}"' -f $ProfileDir)
 )
+if (-not [string]::IsNullOrWhiteSpace($ConfigFile)) {
+    $psArgs += @('-ConfigFile', ('"{0}"' -f $ConfigFile))
+}
 if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
     $psArgs += @('-AllowCidrs', ('"{0}"' -f $AllowCidrs))
 }

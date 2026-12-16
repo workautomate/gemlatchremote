@@ -178,6 +178,19 @@ pub struct BrokerHealthResponse {
     pub active_sessions: Vec<ActiveSessionSummary>,
     pub queue_depth: usize,
     pub cooldowns: BTreeMap<String, CooldownEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_level: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetLogLevelRequest {
+    pub level: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetLogLevelResponse {
+    pub ok: bool,
+    pub log_level: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

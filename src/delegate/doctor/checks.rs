@@ -700,6 +700,7 @@ mod tests {
             active_sessions: Vec::new(),
             queue_depth: 0,
             cooldowns: std::collections::BTreeMap::new(),
+            log_level: None,
         };
         let report = build_doctor_report(
             &opts,
