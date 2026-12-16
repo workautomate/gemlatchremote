@@ -396,7 +396,7 @@ async fn dynamic_read_roots_mount_and_unmount_work_and_reject_invalid_paths() {
     fs::create_dir_all(&static_dir).unwrap();
     let allowlist = temp.path().join("allowlist.toml");
     let key_file = temp.path().join("secret.key");
-    fs::write(&allowlist, "commands = []\n").unwrap();
+    fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
     fs::write(&key_file, "dummy\n").unwrap();
     let protected = vec![allowlist.clone(), key_file.clone()];
     let cli_read_roots = vec![gemlatch::sandbox::ReadRootSpec {
