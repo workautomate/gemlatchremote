@@ -2,7 +2,7 @@
 //! server hosts (Cloudflare-first) and dev workstations.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,6 +60,36 @@ struct TestBrokerRequest {
     broker_url: String,
     broker_token: Option<String>,
     broker_token_file: Option<String>,
+    cf_access_client_id: Option<String>,
+    cf_access_client_secret: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LaunchChromeRequest {
+    cdp_port: u16,
+    profile_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TailLogRequest {
+    path: String,
+    lines: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) struct PairingBundle {
+    pub(super) broker_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) broker_fallback_url: Option<String>,
+    pub(super) broker_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cf_access_client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cf_access_client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log_max_mb: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -68,6 +98,8 @@ pub(super) struct WorkstationConfigPayload {
     pub(super) broker_fallback_url: Option<String>,
     pub(super) broker_token: Option<String>,
     pub(super) broker_token_file: Option<String>,
+    pub(super) cf_access_client_id: Option<String>,
+    pub(super) cf_access_client_secret: Option<String>,
     pub(super) client_id: Option<String>,
     pub(super) mention: Option<String>,
     pub(super) ui_mode: Option<String>,
@@ -357,6 +389,16 @@ fn render_workstation_toml(payload: &WorkstationConfigPayload) -> Result<String,
         "broker_token_file",
         payload.broker_token_file.as_deref(),
     );
+    push_str(
+        &mut lines,
+        "cf_access_client_id",
+        payload.cf_access_client_id.as_deref(),
+    );
+    push_str(
+        &mut lines,
+        "cf_access_client_secret",
+        payload.cf_access_client_secret.as_deref(),
+    );
     push_str(&mut lines, "client_id", payload.client_id.as_deref());
     push_str(&mut lines, "mention", payload.mention.as_deref());
     push_str(&mut lines, "ui_mode", payload.ui_mode.as_deref());
@@ -479,7 +521,7 @@ async fn handle_test_broker(Json(req): Json<TestBrokerRequest>) -> Json<Value> {
         }));
     }
     let client = match gemlatch::broker::BrokerClient::new(url, token) {
-        Ok(c) => c,
+        Ok(c) => c.with_cf_access(req.cf_access_client_id, req.cf_access_client_secret),
         Err(err) => return Json(json!({ "ok": false, "error": err.to_string() })),
     };
     match client.health(Duration::from_secs(4)).await {
@@ -553,6 +595,217 @@ async fn handle_save_host_files(
     Ok(Json(json!({ "ok": true, "written": written })))
 }
 
+async fn handle_launch_chrome(Json(req): Json<LaunchChromeRequest>) -> Json<Value> {
+    let Some(chrome_path) = detect_chrome_path() else {
+        return Json(json!({
+            "ok": false,
+            "error": "Chrome/Chromium binary not found on this host"
+        }));
+    };
+    let profile = req
+        .profile_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| expand_tilde(Path::new(s)))
+        .unwrap_or_else(|| expand_tilde(Path::new(&default_profile_dir())));
+    if let Err(err) = fs::create_dir_all(&profile) {
+        return Json(json!({
+            "ok": false,
+            "error": format!("failed to create profile dir: {err}")
+        }));
+    }
+    let mut cmd = std::process::Command::new(&chrome_path);
+    cmd.args([
+        "--remote-debugging-address=127.0.0.1".to_owned(),
+        format!("--remote-debugging-port={}", req.cdp_port),
+        format!("--user-data-dir={}", profile.display()),
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
+        "--disable-background-timer-throttling".to_owned(),
+        "--disable-renderer-backgrounding".to_owned(),
+        "--disable-backgrounding-occluded-windows".to_owned(),
+        "https://gemini.google.com/app".to_owned(),
+    ]);
+    match cmd.spawn() {
+        Ok(child) => Json(json!({
+            "ok": true,
+            "pid": child.id(),
+            "chrome_path": chrome_path,
+            "cdp_port": req.cdp_port,
+            "profile_dir": profile.display().to_string(),
+        })),
+        Err(err) => Json(json!({
+            "ok": false,
+            "error": format!("failed to launch Chrome: {err}")
+        })),
+    }
+}
+
+async fn handle_check_gemini_login(Json(req): Json<TestCdpRequest>) -> Json<Value> {
+    match gemlatch::cdp::list_targets(req.cdp_port, Duration::from_secs(2)).await {
+        Ok(targets) => {
+            let gemini_tabs = targets
+                .iter()
+                .filter(|t| t.url.contains("gemini.google.com"))
+                .count();
+            let login_tabs = targets
+                .iter()
+                .filter(|t| t.url.contains("accounts.google.com"))
+                .count();
+            let status = if gemini_tabs > 0 && login_tabs == 0 {
+                "ready"
+            } else if login_tabs > 0 {
+                "login_required"
+            } else {
+                "no_gemini_tab"
+            };
+            Json(json!({
+                "ok": true,
+                "cdp_reachable": true,
+                "cdp_port": req.cdp_port,
+                "total_targets": targets.len(),
+                "gemini_tabs": gemini_tabs,
+                "login_tabs": login_tabs,
+                "status": status,
+            }))
+        }
+        Err(err) => Json(json!({
+            "ok": false,
+            "cdp_reachable": false,
+            "cdp_port": req.cdp_port,
+            "error": err.to_string(),
+        })),
+    }
+}
+
+async fn handle_tail_log(Json(req): Json<TailLogRequest>) -> Json<Value> {
+    let raw = req.path.trim();
+    if raw.is_empty() {
+        return Json(json!({ "ok": false, "error": "log path is empty" }));
+    }
+    let path = expand_tilde(Path::new(raw));
+    let mut file = match fs::File::open(&path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Json(json!({
+                "ok": true,
+                "exists": false,
+                "path": path.display().to_string(),
+                "lines": [],
+            }));
+        }
+        Err(err) => {
+            return Json(json!({
+                "ok": false,
+                "error": format!("failed to open {}: {err}", path.display())
+            }));
+        }
+    };
+    const MAX_TAIL_BYTES: u64 = 256 * 1024;
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len > MAX_TAIL_BYTES {
+        let _ = file.seek(SeekFrom::End(-(MAX_TAIL_BYTES as i64)));
+    }
+    let mut buf = Vec::new();
+    if let Err(err) = file.read_to_end(&mut buf) {
+        return Json(json!({
+            "ok": false,
+            "error": format!("failed to read {}: {err}", path.display())
+        }));
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let max_lines = req.lines.unwrap_or(80).clamp(1, 200);
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(max_lines);
+    let tail: Vec<String> = all[start..].iter().map(|s| (*s).to_owned()).collect();
+    Json(json!({
+        "ok": true,
+        "exists": true,
+        "path": path.display().to_string(),
+        "lines": tail,
+    }))
+}
+
+pub(super) fn decode_pairing_bundle(raw: &str) -> Result<PairingBundle, String> {
+    let trimmed = raw.trim();
+    let encoded = trimmed
+        .strip_prefix("gemlatch1:")
+        .ok_or_else(|| "pairing bundle must start with 'gemlatch1:'".to_owned())?
+        .trim_end_matches('=');
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded.as_bytes())
+        .map_err(|e| format!("invalid base64url in pairing bundle: {e}"))?;
+    let bundle: PairingBundle = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid JSON in pairing bundle: {e}"))?;
+    if bundle.broker_url.trim().is_empty() {
+        return Err("pairing bundle missing broker_url".to_owned());
+    }
+    if bundle.broker_token.trim().is_empty() {
+        return Err("pairing bundle missing broker_token".to_owned());
+    }
+    Ok(bundle)
+}
+
+pub(super) fn run_config_import(bundle_raw: &str, client_id: Option<String>) -> AppResult<()> {
+    let bundle = decode_pairing_bundle(bundle_raw).map_err(io::Error::other)?;
+    gemlatch::logging::register_secret(&bundle.broker_token);
+    if let Some(secret) = bundle.cf_access_client_secret.as_deref() {
+        gemlatch::logging::register_secret(secret);
+    }
+    let config_path = default_config_path()
+        .ok_or_else(|| io::Error::other("unable to determine user config directory"))?;
+    let config_dir = config_path
+        .parent()
+        .ok_or_else(|| io::Error::other("invalid config path"))?;
+    let token_path = config_dir.join("broker.token");
+    write_atomic_file(
+        &token_path,
+        format!("{}\n", bundle.broker_token.trim()).as_bytes(),
+        true,
+        false,
+    )?;
+
+    let existing = load_user_config();
+    let payload = WorkstationConfigPayload {
+        broker_url: Some(bundle.broker_url.trim().to_owned()),
+        broker_fallback_url: bundle.broker_fallback_url.or(existing.broker_fallback_url),
+        broker_token: None,
+        broker_token_file: Some(token_path.display().to_string()),
+        cf_access_client_id: bundle.cf_access_client_id.or(existing.cf_access_client_id),
+        cf_access_client_secret: bundle
+            .cf_access_client_secret
+            .or(existing.cf_access_client_secret),
+        client_id: client_id.or(existing.client_id),
+        mention: existing.mention,
+        ui_mode: existing.ui_mode,
+        web_model: existing.web_model,
+        log_level: bundle.log_level.or(existing.log_level),
+        log_file: existing.log_file.map(|p| p.display().to_string()),
+        log_max_mb: bundle.log_max_mb.or(existing.log_max_mb),
+    };
+    let rendered = render_workstation_toml(&payload).map_err(io::Error::other)?;
+    let mut backup_path = None;
+    if config_path.is_file() {
+        let bak = config_path.with_extension("toml.bak");
+        let _ = fs::copy(&config_path, &bak);
+        backup_path = Some(bak.display().to_string());
+    }
+    write_atomic_file(&config_path, rendered.as_bytes(), true, false)?;
+    println!(
+        "{}",
+        json!({
+            "ok": true,
+            "broker_url": payload.broker_url,
+            "config_path": config_path.display().to_string(),
+            "token_path": token_path.display().to_string(),
+            "backup_path": backup_path,
+            "cf_access_configured": payload.cf_access_client_id.is_some(),
+        })
+    );
+    Ok(())
+}
+
 fn open_browser(url: &str) {
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("cmd")
@@ -586,6 +839,9 @@ pub(super) async fn run_setup_ui(
         .route("/api/detect", get(handle_detect))
         .route("/api/generate-token", post(handle_generate_token))
         .route("/api/test-cdp", post(handle_test_cdp))
+        .route("/api/launch-chrome", post(handle_launch_chrome))
+        .route("/api/check-gemini-login", post(handle_check_gemini_login))
+        .route("/api/tail-log", post(handle_tail_log))
         .route("/api/test-broker", post(handle_test_broker))
         .route(
             "/api/save-workstation-config",
@@ -648,6 +904,8 @@ mod tests {
             broker_fallback_url: Some("http://192.168.1.50:3007".to_owned()),
             broker_token: None,
             broker_token_file: Some("~/.config/gemlatch/broker.token".to_owned()),
+            cf_access_client_id: Some("cf-id-123".to_owned()),
+            cf_access_client_secret: Some("cf-sec-456".to_owned()),
             client_id: Some("dev-win-01".to_owned()),
             mention: Some("@Gembridge".to_owned()),
             ui_mode: Some("chat".to_owned()),
@@ -664,6 +922,29 @@ mod tests {
         );
         assert_eq!(parsed.log_level.as_deref(), Some("debug"));
         assert_eq!(parsed.log_max_mb, Some(15));
+        assert_eq!(parsed.cf_access_client_id.as_deref(), Some("cf-id-123"));
+    }
+
+    #[test]
+    fn pairing_bundle_roundtrip_decodes_cleanly() {
+        let bundle = PairingBundle {
+            broker_url: "https://broker.example.com".to_owned(),
+            broker_fallback_url: Some("http://192.168.1.50:3007".to_owned()),
+            broker_token: "test-token-value".to_owned(),
+            cf_access_client_id: Some("id-abc".to_owned()),
+            cf_access_client_secret: Some("sec-xyz".to_owned()),
+            log_level: Some("debug".to_owned()),
+            log_max_mb: Some(10),
+        };
+        let encoded = format!(
+            "gemlatch1:{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&bundle).unwrap())
+        );
+        let decoded = decode_pairing_bundle(&encoded).expect("decode");
+        assert_eq!(decoded.broker_url, "https://broker.example.com");
+        assert_eq!(decoded.broker_token, "test-token-value");
+        assert_eq!(decoded.cf_access_client_id.as_deref(), Some("id-abc"));
+        assert!(decode_pairing_bundle("bad-prefix").is_err());
     }
 
     #[test]
