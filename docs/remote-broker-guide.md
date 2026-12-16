@@ -233,10 +233,10 @@ connect_broker = true
 ```
 正常输出示例：
 ```text
-[PASS] gateway: reachable on 127.0.0.1:3006 (version=0.6.7, tools=10, fs_mode=sandbox, root=/path/to/repo)
+[PASS] gateway: reachable on 127.0.0.1:3006 (version=0.8.2, tools=14, fs_mode=sandbox, root=/path/to/repo)
 [WARN] tunnel: no local public HTTPS tunnel detected
 [PASS] delegate_mode: enable_delegate=true (get_pending_task & report_task_done active)
-[PASS] remote_broker: reachable at https://broker.example.com (version=0.6.7, active=0/1, queued=0, cooldowns=0)
+[PASS] remote_broker: reachable at https://broker.example.com (version=0.8.2, active=0/1, queued=0, cooldowns=0)
 [PASS] remote_cdp: Chrome host loopback CDP 127.0.0.1:9222 is reachable
 Summary: all required checks passed (port=3006, cdp_port=9222, skip_cdp=false, warnings=1).
 ```
