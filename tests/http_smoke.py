@@ -346,6 +346,7 @@ def _run(args):
             assert flag in help_result.stdout
         log("CLI --help -> 0; all 7 flags present")
         _verify_dual_mode(args.exe, log, args.allowlist)
+        _verify_setup_and_broker_smoke(args.exe, log)
         log("PASS: executable + workspace HTTP/MCP checks and isolated shell_exec mode checks; no Gemini/browser/cloud connection claimed")
         return 0
     except Exception as error:
@@ -354,6 +355,82 @@ def _run(args):
     finally:
         args.log.parent.mkdir(parents=True, exist_ok=True)
         args.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _verify_setup_and_broker_smoke(exe, log):
+    with tempfile.TemporaryDirectory(prefix="gemlatch-setup-broker-smoke-") as directory:
+        base = Path(directory)
+        setup_port = _free_port()
+        setup_proc = subprocess.Popen(
+            [str(exe), "setup", "--port", str(setup_port), "--no-open", "--output-dir", str(base)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            detected = None
+            while time.monotonic() < deadline:
+                if setup_proc.poll() is not None:
+                    raise RuntimeError(f"setup exited early rc={setup_proc.returncode}")
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", setup_port, timeout=1)
+                    try:
+                        conn.request("GET", "/api/detect")
+                        resp = conn.getresponse()
+                        body = resp.read()
+                        if resp.status == 200:
+                            detected = json.loads(body)
+                            break
+                    finally:
+                        conn.close()
+                except Exception:
+                    pass
+                time.sleep(0.1)
+            assert detected and "os" in detected, detected
+            log(f"setup --no-open smoke -> 200 /api/detect (os={detected['os']})")
+        finally:
+            setup_proc.kill()
+            setup_proc.wait()
+
+        broker_port = _free_port()
+        token_file = base / "broker.token"
+        state_dir = base / "broker-state"
+        broker_proc = subprocess.Popen(
+            [
+                str(exe), "broker",
+                "--bind", f"127.0.0.1:{broker_port}",
+                "--token-file", str(token_file),
+                "--state-dir", str(state_dir),
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 20
+            health = None
+            while time.monotonic() < deadline:
+                if broker_proc.poll() is not None:
+                    raise RuntimeError(f"broker exited early rc={broker_proc.returncode}")
+                if token_file.is_file():
+                    tok = token_file.read_text(encoding="ascii").strip()
+                    if tok:
+                        try:
+                            conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=5)
+                            try:
+                                conn.request("GET", "/broker/v1/health", headers={"Authorization": f"Bearer {tok}"})
+                                resp = conn.getresponse()
+                                body = resp.read()
+                                if resp.status == 200:
+                                    health = json.loads(body)
+                                    break
+                            finally:
+                                conn.close()
+                        except Exception:
+                            pass
+                time.sleep(0.1)
+            assert health and health.get("ok") is True, health
+            log(f"broker smoke -> 200 /broker/v1/health (version={health.get('version')})")
+        finally:
+            broker_proc.kill()
+            broker_proc.wait()
 
 
 if __name__ == "__main__":

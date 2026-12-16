@@ -12,7 +12,7 @@ import tomllib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64")
+PLATFORMS = ("windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-aarch64")
 
 
 def source_state():

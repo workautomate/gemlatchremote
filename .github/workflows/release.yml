@@ -47,6 +47,10 @@ jobs:
             platform: linux-x86_64
             binary: target/x86_64-unknown-linux-musl/release/gemlatch
             target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            platform: linux-aarch64
+            binary: target/aarch64-unknown-linux-musl/release/gemlatch
+            target: aarch64-unknown-linux-musl
           - os: macos-latest
             platform: macos-aarch64
             binary: target/aarch64-apple-darwin/release/gemlatch
@@ -64,7 +68,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          if [ "$TARGET" = x86_64-unknown-linux-musl ]; then
+          if [ "$TARGET" = x86_64-unknown-linux-musl ] || [ "$TARGET" = aarch64-unknown-linux-musl ]; then
             sudo apt-get update
             sudo apt-get install -y musl-tools
           fi
@@ -81,7 +85,7 @@ jobs:
             cargo build --release --locked
           fi
       - name: Verify Linux static linkage
-        if: matrix.platform == 'linux-x86_64'
+        if: startsWith(matrix.platform, 'linux-')
         env:
           BINARY: ${{ matrix.binary }}
         run: |
