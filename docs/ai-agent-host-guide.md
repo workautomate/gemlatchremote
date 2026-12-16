@@ -66,6 +66,7 @@ gemlatch [全局日志参数] broker [Broker 专属参数]
 
 | 参数 | 类型 | 默认值 | 对应环境变量 | 说明与约束 |
 |---|---|---|---|---|
+| `--config <PATH>` | `Option<PathBuf>` | 无 | `GEMLATCH_BROKER_CONFIG` | 声明式 `broker.toml` 配置文件路径（优先级：`CLI 参数 > 环境变量 > broker.toml > 内置默认值`）。推荐通过 `gemlatch setup` 自动生成，脚本层可通过 `-ConfigFile` / `BROKER_CONFIG` 透传。 |
 | `--bind <IP:PORT>` | `SocketAddr` | `127.0.0.1:3007` | — | 监听地址。仅配合本机 `cloudflared`/`Caddy` 时保持 `127.0.0.1:3007`；若需局域网直连 + 本机隧道双活，设为 `0.0.0.0:3007` 并**务必**搭配 `--allow-cidrs`。 |
 | `--allow-cidrs <CIDR,...>` | `Vec<String>`（逗号分隔或重复） | 空（不限直连 IP） | `GEMLATCH_BROKER_ALLOW_CIDRS` | 非回环直连白名单，如 `192.168.0.0/16,10.0.0.0/8`。回环地址（`127.0.0.1`/`::1`）始终放行。 |
 | `--cdp-port <PORT>` | `u16` | `9222` | — | 本机 Chrome CDP 调试端口（仅连接 `127.0.0.1:<PORT>`）。若 9222 被其他工具占用，可改为任意未占用端口（如 `9333`），需与 Chrome 启动参数一致。 |
@@ -249,6 +250,7 @@ broker.example.com {
 | `DELETE /broker/v1/sessions/{id}` | 释放会话槽位并可选关闭标签页 | Query：`close_tab=true\|false` | `{"released": true, "closed_tab": true\|false}` |
 | `GET /broker/v1/cooldowns` | 查询全局跨机模型冷却表 | 无 | `{"cooldowns": {"ModelName": {"until_unix": ..., "reason": "..."}}}` |
 | `POST /broker/v1/cooldowns` | 上报模型限流冷却 | `{"model": "...", "retry_after_sec": 300, "reason": "..."}` | 返回更新后的 `CooldownsResponse` |
+| `POST /broker/v1/log-level` | 运行时免重启热切换 Broker 日志级别 | `{"level": "off\|error\|warn\|info\|debug\|trace"}` | `{"ok": true, "level": "..."}` |
 
 ### 6.2 标准错误码与安全限流
 
