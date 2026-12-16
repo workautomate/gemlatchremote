@@ -40,9 +40,7 @@ pub fn set_default_cf_access(client_id: Option<&str>, client_secret: Option<&str
     if let Some(s) = &secret {
         crate::logging::register_secret(s);
     }
-    let mut guard = DEFAULT_CF_ACCESS
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut guard = DEFAULT_CF_ACCESS.write().unwrap_or_else(|e| e.into_inner());
     *guard = (id, secret);
 }
 
@@ -483,8 +481,7 @@ impl BrokerClient {
             cfg_file,
             "header = \"Authorization: Bearer {escaped_token}\""
         )?;
-        if let (Some(id), Some(secret)) =
-            (&self.cf_access_client_id, &self.cf_access_client_secret)
+        if let (Some(id), Some(secret)) = (&self.cf_access_client_id, &self.cf_access_client_secret)
         {
             let escaped_id = id.replace('\\', "\\\\").replace('"', "\\\"");
             let escaped_secret = secret.replace('\\', "\\\\").replace('"', "\\\"");

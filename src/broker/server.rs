@@ -634,9 +634,8 @@ async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse
 async fn handle_set_log_level(
     Json(req): Json<SetLogLevelRequest>,
 ) -> Result<Json<SetLogLevelResponse>, (StatusCode, Json<BrokerErrorBody>)> {
-    let parsed = crate::logging::LogLevel::parse(&req.level).map_err(|msg| {
-        broker_err(StatusCode::BAD_REQUEST, "invalid_log_level", msg, None)
-    })?;
+    let parsed = crate::logging::LogLevel::parse(&req.level)
+        .map_err(|msg| broker_err(StatusCode::BAD_REQUEST, "invalid_log_level", msg, None))?;
     crate::logging::set_level(parsed);
     let level_str = parsed.as_str().to_ascii_lowercase();
     crate::log_info!(
