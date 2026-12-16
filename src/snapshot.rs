@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use crate::clock::Local;
+use crate::clock::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use thiserror::Error;
@@ -14,6 +14,8 @@ use crate::sandbox::{SandboxError, SandboxPath};
 
 const TRASH_DIR: &str = ".mcp-trash";
 const SNAPSHOT_RETENTION: usize = 20;
+/// Default age-based snapshot retention window in hours (`0` disables TTL pruning).
+pub const DEFAULT_SNAPSHOT_RETENTION_HOURS: u64 = 72;
 const MANIFEST_FILE: &str = "manifest.json";
 const CONTENT_DIR: &str = "content";
 const JOURNAL: &str = "restore.json";
@@ -151,17 +153,44 @@ impl RestoreJournal {
 #[derive(Clone, Debug)]
 pub struct SnapshotManager {
     sandbox: SandboxPath,
+    retention_hours: Option<u64>,
 }
 
 impl SnapshotManager {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, SnapshotError> {
         Ok(Self {
             sandbox: SandboxPath::new(root)?,
+            retention_hours: Some(DEFAULT_SNAPSHOT_RETENTION_HOURS),
         })
     }
 
     pub fn with_sandbox(sandbox: SandboxPath) -> Self {
-        Self { sandbox }
+        Self {
+            sandbox,
+            retention_hours: Some(DEFAULT_SNAPSHOT_RETENTION_HOURS),
+        }
+    }
+
+    /// Configure age-based snapshot pruning in hours (`0` disables time-based pruning;
+    /// count-based retention and pending-restore pinning still apply).
+    pub fn with_retention_hours(mut self, hours: u64) -> Self {
+        self.retention_hours = if hours == 0 { None } else { Some(hours) };
+        self
+    }
+
+    pub fn retention_hours(&self) -> u64 {
+        self.retention_hours.unwrap_or(0)
+    }
+
+    /// Remove expired or excess snapshots while preserving any snapshot referenced by a
+    /// pending restore journal. Returns the number of snapshots removed.
+    pub fn prune_expired(&self) -> Result<usize, SnapshotError> {
+        let trash_root = self.trash_root(false)?;
+        if !trash_root.is_dir() {
+            return Ok(0);
+        }
+        let _lock = self.operation_lock(&trash_root)?;
+        self.cleanup_old_snapshots(&trash_root)
     }
 
     pub fn create_snapshot(&self, files: &[PathBuf]) -> Result<String, SnapshotError> {
@@ -241,7 +270,7 @@ impl SnapshotManager {
             return Err(error);
         }
 
-        self.cleanup_old_snapshots(&trash_root)?;
+        let _ = self.cleanup_old_snapshots(&trash_root)?;
         Ok(snapshot_id)
     }
 
@@ -714,7 +743,7 @@ impl SnapshotManager {
         ids.pop().ok_or(SnapshotError::NoSnapshots)
     }
 
-    fn cleanup_old_snapshots(&self, trash_root: &Path) -> Result<(), SnapshotError> {
+    fn cleanup_old_snapshots(&self, trash_root: &Path) -> Result<usize, SnapshotError> {
         let mut snapshots = Vec::new();
         for entry in fs::read_dir(trash_root)? {
             let entry = entry?;
@@ -728,14 +757,30 @@ impl SnapshotManager {
         }
         snapshots.sort_by(|left, right| left.0.cmp(&right.0));
         let excess = snapshots.len().saturating_sub(SNAPSHOT_RETENTION);
-        for (id, old_snapshot) in snapshots.into_iter().take(excess) {
+        let max_age_secs = self
+            .retention_hours
+            .filter(|&h| h > 0)
+            .map(|h| h.saturating_mul(3600));
+        let now_local_rfc3339 = Local::now().format("%Y-%m-%dT%H:%M:%SZ");
+        let now_wall = DateTime::parse_from_rfc3339(&now_local_rfc3339).ok();
+        let mut removed = 0usize;
+        for (idx, (id, old_snapshot)) in snapshots.into_iter().enumerate() {
+            let over_count = idx < excess;
+            let expired = max_age_secs.is_some_and(|limit_secs| {
+                snapshot_age_secs(&id, &old_snapshot, now_wall)
+                    .is_some_and(|age_secs| age_secs > limit_secs)
+            });
+            if !over_count && !expired {
+                continue;
+            }
             let journal = old_snapshot.join(JOURNAL);
             if journal.try_exists()? && self.read_journal(&journal, &id)?.pending() {
                 continue;
             }
             fs::remove_dir_all(old_snapshot)?;
+            removed += 1;
         }
-        Ok(())
+        Ok(removed)
     }
 
     fn reject_symlink_leaf(&self, path: &Path) -> Result<(), SnapshotError> {
@@ -858,6 +903,28 @@ fn valid_snapshot_id(id: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| index == 8 || index == 15 || byte.is_ascii_digit())
+}
+
+fn snapshot_age_secs(id: &str, snapshot_dir: &Path, now_wall: Option<DateTime>) -> Option<u64> {
+    if valid_snapshot_id(id) {
+        let snap_rfc3339 = format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &id[0..4],
+            &id[4..6],
+            &id[6..8],
+            &id[9..11],
+            &id[11..13],
+            &id[13..15],
+        );
+        let snap_dt = DateTime::parse_from_rfc3339(&snap_rfc3339).ok();
+        if let (Some(now_dt), Some(snap_dt)) = (now_wall, snap_dt) {
+            let diff_secs = now_dt.signed_duration_since(snap_dt).num_milliseconds() / 1000;
+            return Some(u64::try_from(diff_secs).unwrap_or(0));
+        }
+    }
+    let modified = fs::metadata(snapshot_dir).ok()?.modified().ok()?;
+    let elapsed = std::time::SystemTime::now().duration_since(modified).ok()?;
+    Some(elapsed.as_secs())
 }
 
 fn validate_relative_path(path: &Path) -> Result<(), SnapshotError> {
@@ -1248,5 +1315,53 @@ mod tests {
             fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o755
         );
+    }
+
+    #[test]
+    fn ttl_retention_prunes_expired_snapshots_and_preserves_recent_and_pending() {
+        let (_temp, base_manager, pending_id) = two_file_fixture();
+        // Leave `pending_id` in an interrupted pending-restore state so it must be pinned.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = base_manager.restore_with_hook(Some(&pending_id), &mut |phase, index| {
+                assert!(!(phase == "restore" && index == 1), "interruption");
+                Ok(())
+            });
+        }));
+        let manager = base_manager.with_retention_hours(24);
+        let trash = manager.trash_root(false).unwrap();
+
+        // Create an expired snapshot (year 2020) and a future/recent snapshot (year 2099).
+        let expired_dir = trash.join("20200101_000000_000");
+        fs::create_dir(&expired_dir).unwrap();
+        fs::write(expired_dir.join("manifest.json"), br#"{"files":[]}"#).unwrap();
+
+        let recent_dir = trash.join("20990101_000000_000");
+        fs::create_dir(&recent_dir).unwrap();
+        fs::write(recent_dir.join("manifest.json"), br#"{"files":[]}"#).unwrap();
+
+        let removed = manager.prune_expired().unwrap();
+        assert_eq!(removed, 1);
+        assert!(!expired_dir.exists(), "expired snapshot must be removed");
+        assert!(recent_dir.exists(), "recent snapshot must be preserved");
+        assert!(
+            trash.join(&pending_id).exists(),
+            "pending-restore snapshot must remain pinned"
+        );
+    }
+
+    #[test]
+    fn ttl_retention_zero_disables_age_based_pruning() {
+        let temp = tempdir().unwrap();
+        let manager = SnapshotManager::new(temp.path())
+            .unwrap()
+            .with_retention_hours(0);
+        let trash = manager.trash_root(true).unwrap();
+        let expired_dir = trash.join("20200101_000000_000");
+        fs::create_dir(&expired_dir).unwrap();
+        fs::write(expired_dir.join("manifest.json"), br#"{"files":[]}"#).unwrap();
+
+        let removed = manager.prune_expired().unwrap();
+        assert_eq!(removed, 0);
+        assert!(expired_dir.exists());
     }
 }

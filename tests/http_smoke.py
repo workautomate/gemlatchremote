@@ -427,7 +427,134 @@ def _verify_setup_and_broker_smoke(exe, log):
                             pass
                 time.sleep(0.1)
             assert health and health.get("ok") is True, health
-            log(f"broker smoke -> 200 /broker/v1/health (version={health.get('version')})")
+            assert (health.get("connected_agents") or []) == [], health
+            hub_key_file = base / "hub-mcp.key"
+            assert hub_key_file.is_file(), "broker should create hub-mcp.key alongside broker.token"
+            hub_key = hub_key_file.read_text(encoding="ascii").strip()
+            assert len(hub_key) == 43, f"unexpected hub_key length: {len(hub_key)}"
+            log(f"broker smoke -> 200 /broker/v1/health (version={health.get('version')}, connected_agents=0)")
+
+            # Start a local workstation gateway connected via Reverse MCP Hub (--connect-broker)
+            # and verify end-to-end MCP forwarding + dynamic /local/read-roots mount/unmount.
+            gw_root = base / "hub-workspace"
+            gw_root.mkdir()
+            extra_ref = base / "extra-ref"
+            extra_ref.mkdir()
+            (extra_ref / "note.txt").write_text("hello", encoding="utf-8")
+            gw_allowlist = _repo_allowlist(exe)
+            gw_key = base / "hub-local.key"
+            gw_port = _free_port()
+            gw_proc = subprocess.Popen(
+                [
+                    str(exe),
+                    "--root", str(gw_root),
+                    "--port", str(gw_port),
+                    "--allowlist", str(gw_allowlist),
+                    "--key-file", str(gw_key),
+                    "--enable-read-image",
+                    "--connect-broker",
+                    "--broker-url", f"http://127.0.0.1:{broker_port}",
+                    "--broker-token-file", str(token_file),
+                    "--client-id", "smoke-pc",
+                ],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            try:
+                tok = token_file.read_text(encoding="ascii").strip()
+                registered = False
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    if gw_proc.poll() is not None:
+                        err_out = gw_proc.stderr.read().decode("utf-8", errors="replace") if gw_proc.stderr else ""
+                        raise RuntimeError(f"gateway --connect-broker exited early rc={gw_proc.returncode}: {err_out.strip()}")
+                    try:
+                        conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=5)
+                        try:
+                            conn.request("GET", "/broker/v1/health", headers={"Authorization": f"Bearer {tok}"})
+                            resp = conn.getresponse()
+                            body = resp.read()
+                            if resp.status == 200:
+                                h = json.loads(body)
+                                agents = h.get("connected_agents") or []
+                                if any(a.get("client_id") == "smoke-pc" for a in agents):
+                                    registered = True
+                                    break
+                        finally:
+                            conn.close()
+                    except Exception:
+                        pass
+                    time.sleep(0.15)
+                assert registered, "smoke-pc failed to register with broker reverse MCP hub"
+                log("reverse-mcp-hub smoke -> smoke-pc registered in /broker/v1/health connected_agents")
+
+                # Wrong hub key -> 404
+                conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=5)
+                try:
+                    conn.request("POST", "/mcp/wrong_hub_key", body=b"{}", headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    assert resp.status == 404, f"expected 404 for wrong hub key, got {resp.status}"
+                finally:
+                    conn.close()
+
+                # Valid hub key -> MCP initialize forwarded over WS to smoke-pc
+                init_payload = json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "smoke", "version": "1.0"},
+                    },
+                }).encode("utf-8")
+                conn = http.client.HTTPConnection("127.0.0.1", broker_port, timeout=10)
+                try:
+                    conn.request(
+                        "POST",
+                        f"/mcp/{hub_key}",
+                        body=init_payload,
+                        headers={
+                            "Content-Type": "application/json",
+                            "Accept": "application/json, text/event-stream",
+                            "MCP-Protocol-Version": "2025-11-25",
+                        },
+                    )
+                    resp = conn.getresponse()
+                    body = resp.read()
+                    assert resp.status == 200, f"expected 200 from /mcp/<hub_key>, got {resp.status}: {body!r}"
+                    assert b"serverInfo" in body, f"unexpected MCP initialize body: {body!r}"
+                finally:
+                    conn.close()
+                log("reverse-mcp-hub smoke -> 200 POST /mcp/<hub_key> MCP initialize forwarded end-to-end")
+
+                # Dynamic /local/read-roots mount, list, and unmount on local gateway
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                try:
+                    conn.request(
+                        "POST",
+                        "/local/read-roots",
+                        body=json.dumps({"path": str(extra_ref), "alias": "smoke_ref"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    resp = conn.getresponse()
+                    mounted = json.loads(resp.read())
+                    assert resp.status == 200 and mounted["mounted"]["alias"] == "smoke_ref", (resp.status, mounted)
+                finally:
+                    conn.close()
+
+                conn = http.client.HTTPConnection("127.0.0.1", gw_port, timeout=5)
+                try:
+                    conn.request("DELETE", "/local/read-roots/smoke_ref")
+                    resp = conn.getresponse()
+                    unmounted = json.loads(resp.read())
+                    assert resp.status == 200 and unmounted["removed_alias"] == "smoke_ref", (resp.status, unmounted)
+                finally:
+                    conn.close()
+                log("local read-roots smoke -> 200 POST/DELETE /local/read-roots")
+            finally:
+                gw_proc.kill()
+                gw_proc.wait()
         finally:
             broker_proc.kill()
             broker_proc.wait()
