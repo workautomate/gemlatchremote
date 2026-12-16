@@ -16,6 +16,7 @@ param(
     [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileName = '',
     [string]$GemlatchBin = '',
     [string]$NotifyWebhook = '',
     [string]$NovncUrl = '',
@@ -56,6 +57,9 @@ $psArgs = @(
     '-CdpPort', $CdpPort.ToString(),
     '-ProfileDir', ('"{0}"' -f $ProfileDir)
 )
+if (-not [string]::IsNullOrWhiteSpace($ProfileName)) {
+    $psArgs += @('-ProfileName', ('"{0}"' -f $ProfileName))
+}
 if (-not [string]::IsNullOrWhiteSpace($ConfigFile)) {
     $psArgs += @('-ConfigFile', ('"{0}"' -f $ConfigFile))
 }

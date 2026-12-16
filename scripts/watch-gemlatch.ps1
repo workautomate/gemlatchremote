@@ -19,6 +19,7 @@ param(
     [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
     [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileName = '',
     [string]$TokenFile = '',
     [string]$StateDir = '',
     [int]$MaxConcurrency = 1,
@@ -281,7 +282,8 @@ Write-WatchLog 'INFO' ("GemLatch Windows watchdog starting (bind={0}, cdp=127.0.
 # Initial startup: Chrome -> Broker -> optional cloudflared.
 $startChromeScript = Join-Path $scriptDir 'start-chrome.ps1'
 try {
-    $chromeParams = @{ CdpPort = $CdpPort; ProfileDir = $ProfileDir }
+    $chromeParams = @{ CdpPort = $CdpPort; ProfileDir = $ProfileDir; NonInteractive = $true }
+    if (-not [string]::IsNullOrWhiteSpace($ProfileName)) { $chromeParams['ProfileName'] = $ProfileName }
     if (-not [string]::IsNullOrWhiteSpace($ChromePath)) { $chromeParams['ChromePath'] = $ChromePath }
     & $startChromeScript @chromeParams
 } catch {
@@ -334,7 +336,8 @@ try {
                     Write-WatchLog 'WARN' 'Deferring Chrome restart briefly because Broker reports an active session.'
                 } else {
                     Invoke-RestartWithStormGuard -Name 'chrome' -History $chromeRestarts -Action {
-                        $chromeParams = @{ CdpPort = $CdpPort; ProfileDir = $ProfileDir; ForceRestart = $true }
+                        $chromeParams = @{ CdpPort = $CdpPort; ProfileDir = $ProfileDir; ForceRestart = $true; NonInteractive = $true }
+                        if (-not [string]::IsNullOrWhiteSpace($ProfileName)) { $chromeParams['ProfileName'] = $ProfileName }
                         if (-not [string]::IsNullOrWhiteSpace($ChromePath)) { $chromeParams['ChromePath'] = $ChromePath }
                         try {
                             & $startChromeScript @chromeParams

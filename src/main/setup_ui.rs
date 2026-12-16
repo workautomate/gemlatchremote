@@ -2,7 +2,7 @@
 //! server hosts (Cloudflare-first) and dev workstations.
 
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,6 +67,12 @@ struct TestBrokerRequest {
 #[derive(Deserialize)]
 struct LaunchChromeRequest {
     cdp_port: u16,
+    profile_dir: Option<String>,
+    profile_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChromeProfilesRequest {
     profile_dir: Option<String>,
 }
 
@@ -604,6 +610,60 @@ async fn handle_save_host_files(
     Ok(Json(json!({ "ok": true, "written": written })))
 }
 
+fn resolve_profile_dir_path(profile_dir: Option<&str>) -> PathBuf {
+    profile_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| expand_tilde(Path::new(s)))
+        .unwrap_or_else(|| expand_tilde(Path::new(&default_profile_dir())))
+}
+
+fn spawn_dedicated_chrome(
+    chrome_path: &str,
+    cdp_port: u16,
+    profile_dir: &Path,
+    profile_name: Option<&str>,
+    start_url: &str,
+) -> Result<u32, String> {
+    if let Some(name) = profile_name {
+        gemlatch::chrome_profile::validate_profile_directory(name)?;
+    }
+    fs::create_dir_all(profile_dir)
+        .map_err(|err| format!("failed to create profile dir: {err}"))?;
+    let mut cmd = std::process::Command::new(chrome_path);
+    cmd.args([
+        "--remote-debugging-address=127.0.0.1".to_owned(),
+        format!("--remote-debugging-port={cdp_port}"),
+        format!("--user-data-dir={}", profile_dir.display()),
+    ]);
+    if let Some(name) = profile_name {
+        cmd.arg(format!("--profile-directory={name}"));
+    }
+    cmd.args([
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
+        "--disable-background-timer-throttling".to_owned(),
+        "--disable-renderer-backgrounding".to_owned(),
+        "--disable-backgrounding-occluded-windows".to_owned(),
+        start_url.to_owned(),
+    ]);
+    cmd.spawn()
+        .map(|child| child.id())
+        .map_err(|err| format!("failed to launch Chrome: {err}"))
+}
+
+async fn handle_chrome_profiles(Json(req): Json<ChromeProfilesRequest>) -> Json<Value> {
+    let dir = resolve_profile_dir_path(req.profile_dir.as_deref());
+    let scan = gemlatch::chrome_profile::scan_chrome_profiles(&dir);
+    Json(json!({
+        "ok": true,
+        "profile_dir": scan.profile_dir,
+        "exists": scan.exists,
+        "last_used": scan.last_used,
+        "profiles": scan.profiles,
+    }))
+}
+
 async fn handle_launch_chrome(Json(req): Json<LaunchChromeRequest>) -> Json<Value> {
     let Some(chrome_path) = detect_chrome_path() else {
         return Json(json!({
@@ -611,44 +671,196 @@ async fn handle_launch_chrome(Json(req): Json<LaunchChromeRequest>) -> Json<Valu
             "error": "Chrome/Chromium binary not found on this host"
         }));
     };
-    let profile = req
-        .profile_dir
+    let profile = resolve_profile_dir_path(req.profile_dir.as_deref());
+    let profile_name = match req
+        .profile_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| expand_tilde(Path::new(s)))
-        .unwrap_or_else(|| expand_tilde(Path::new(&default_profile_dir())));
-    if let Err(err) = fs::create_dir_all(&profile) {
-        return Json(json!({
-            "ok": false,
-            "error": format!("failed to create profile dir: {err}")
-        }));
-    }
-    let mut cmd = std::process::Command::new(&chrome_path);
-    cmd.args([
-        "--remote-debugging-address=127.0.0.1".to_owned(),
-        format!("--remote-debugging-port={}", req.cdp_port),
-        format!("--user-data-dir={}", profile.display()),
-        "--no-first-run".to_owned(),
-        "--no-default-browser-check".to_owned(),
-        "--disable-background-timer-throttling".to_owned(),
-        "--disable-renderer-backgrounding".to_owned(),
-        "--disable-backgrounding-occluded-windows".to_owned(),
-        "https://gemini.google.com/app".to_owned(),
-    ]);
-    match cmd.spawn() {
-        Ok(child) => Json(json!({
+    {
+        Some(raw) => match gemlatch::chrome_profile::validate_profile_directory(raw) {
+            Ok(valid) => Some(valid.to_owned()),
+            Err(err) => {
+                return Json(json!({
+                    "ok": false,
+                    "error": err,
+                }));
+            }
+        },
+        None => None,
+    };
+    match spawn_dedicated_chrome(
+        &chrome_path,
+        req.cdp_port,
+        &profile,
+        profile_name.as_deref(),
+        "https://gemini.google.com/app",
+    ) {
+        Ok(pid) => Json(json!({
             "ok": true,
-            "pid": child.id(),
+            "pid": pid,
             "chrome_path": chrome_path,
             "cdp_port": req.cdp_port,
             "profile_dir": profile.display().to_string(),
+            "profile_name": profile_name,
         })),
         Err(err) => Json(json!({
             "ok": false,
-            "error": format!("failed to launch Chrome: {err}")
+            "error": err,
         })),
     }
+}
+
+pub(super) fn run_chrome_profiles(
+    profile_dir: Option<PathBuf>,
+    json_output: bool,
+) -> AppResult<()> {
+    let dir = match profile_dir {
+        Some(p) => expand_tilde(&p),
+        None => expand_tilde(Path::new(&default_profile_dir())),
+    };
+    let scan = gemlatch::chrome_profile::scan_chrome_profiles(&dir);
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&scan)?);
+        return Ok(());
+    }
+    println!("Chrome user-data-dir: {}", scan.profile_dir);
+    if !scan.exists {
+        println!("(directory does not exist yet)");
+        return Ok(());
+    }
+    if scan.profiles.is_empty() {
+        println!("(no Chrome profiles found yet)");
+        return Ok(());
+    }
+    for (idx, profile) in scan.profiles.iter().enumerate() {
+        println!(
+            "  [{}] {}",
+            idx + 1,
+            gemlatch::chrome_profile::format_profile_label(profile)
+        );
+    }
+    Ok(())
+}
+
+fn prompt_select_chrome_profile(
+    scan: &gemlatch::chrome_profile::ChromeProfileScan,
+) -> AppResult<Option<String>> {
+    println!("Detected Chrome profiles in {}:", scan.profile_dir);
+    for (idx, profile) in scan.profiles.iter().enumerate() {
+        println!(
+            "  [{}] {}",
+            idx + 1,
+            gemlatch::chrome_profile::format_profile_label(profile)
+        );
+    }
+    let default_hint = scan
+        .last_used
+        .as_deref()
+        .map(|lu| format!("last used: {lu}"))
+        .unwrap_or_else(|| "Chrome default".to_owned());
+    let stdin = io::stdin();
+    let mut handle = stdin.lock();
+    loop {
+        print!(
+            "Select Chrome profile [1-{}, directory name, or Enter for {}]: ",
+            scan.profiles.len(),
+            default_hint
+        );
+        io::stdout().flush()?;
+        let mut line = String::new();
+        let read = handle.read_line(&mut line)?;
+        if read == 0 {
+            return Ok(scan.last_used.clone());
+        }
+        let choice = line.trim();
+        if choice.is_empty() {
+            return Ok(scan.last_used.clone());
+        }
+        if let Ok(num) = choice.parse::<usize>()
+            && (1..=scan.profiles.len()).contains(&num)
+        {
+            return Ok(Some(scan.profiles[num - 1].directory.clone()));
+        }
+        if let Some(found) = scan
+            .profiles
+            .iter()
+            .find(|p| p.directory.eq_ignore_ascii_case(choice))
+        {
+            return Ok(Some(found.directory.clone()));
+        }
+        eprintln!(
+            "Invalid selection '{choice}'. Enter a number 1-{} or an exact profile directory name.",
+            scan.profiles.len()
+        );
+    }
+}
+
+pub(super) fn run_chrome_start(
+    cdp_port: u16,
+    profile_dir: Option<PathBuf>,
+    profile: Option<String>,
+    pick: bool,
+    no_prompt: bool,
+    url: String,
+    chrome_path: Option<PathBuf>,
+) -> AppResult<()> {
+    let resolved_chrome = match chrome_path {
+        Some(path) => {
+            let expanded = expand_tilde(&path);
+            if !expanded.is_file() {
+                return Err(format!("Chrome binary not found at {}", expanded.display()).into());
+            }
+            expanded.display().to_string()
+        }
+        None => detect_chrome_path().ok_or("Chrome/Chromium binary not found on this host")?,
+    };
+    let dir = match profile_dir {
+        Some(p) => expand_tilde(&p),
+        None => expand_tilde(Path::new(&default_profile_dir())),
+    };
+
+    let selected_profile =
+        if let Some(raw) = profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(gemlatch::chrome_profile::validate_profile_directory(raw)?.to_owned())
+        } else if pick || (!no_prompt && io::stdin().is_terminal()) {
+            let scan = gemlatch::chrome_profile::scan_chrome_profiles(&dir);
+            if scan.profiles.is_empty() {
+                if pick {
+                    eprintln!(
+                        "No existing Chrome profiles found in {}; launching with default profile.",
+                        scan.profile_dir
+                    );
+                }
+                None
+            } else if pick || scan.profiles.len() >= 2 {
+                prompt_select_chrome_profile(&scan)?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+    let pid = spawn_dedicated_chrome(
+        &resolved_chrome,
+        cdp_port,
+        &dir,
+        selected_profile.as_deref(),
+        &url,
+    )?;
+    if let Some(name) = &selected_profile {
+        println!(
+            "Launched Chrome CDP on 127.0.0.1:{cdp_port} (PID {pid}, user-data-dir: {}, profile: {name})",
+            dir.display()
+        );
+    } else {
+        println!(
+            "Launched Chrome CDP on 127.0.0.1:{cdp_port} (PID {pid}, user-data-dir: {})",
+            dir.display()
+        );
+    }
+    Ok(())
 }
 
 async fn handle_check_gemini_login(Json(req): Json<TestCdpRequest>) -> Json<Value> {
@@ -851,6 +1063,7 @@ pub(super) async fn run_setup_ui(
         .route("/api/detect", get(handle_detect))
         .route("/api/generate-token", post(handle_generate_token))
         .route("/api/test-cdp", post(handle_test_cdp))
+        .route("/api/chrome-profiles", post(handle_chrome_profiles))
         .route("/api/launch-chrome", post(handle_launch_chrome))
         .route("/api/check-gemini-login", post(handle_check_gemini_login))
         .route("/api/tail-log", post(handle_tail_log))
@@ -899,6 +1112,8 @@ mod tests {
         assert!(SETUP_HTML.contains("/api/save-workstation-config"));
         assert!(SETUP_HTML.contains("hubMcpUrlPreview"));
         assert!(SETUP_HTML.contains("w_connect_broker"));
+        assert!(SETUP_HTML.contains("/api/chrome-profiles"));
+        assert!(SETUP_HTML.contains("h_profile_name"));
     }
 
     #[test]

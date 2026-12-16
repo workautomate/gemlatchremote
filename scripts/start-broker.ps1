@@ -17,7 +17,8 @@ param(
     [string]$LogFile = '',
     [int]$LogMaxMB = 10,
     [switch]$AutoStartChrome,
-    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile')
+    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileName = ''
 )
 
 Set-StrictMode -Version Latest
@@ -55,7 +56,9 @@ try {
 if (-not $cdpReady) {
     if ($AutoStartChrome) {
         Write-Host "Chrome CDP on 127.0.0.1:$CdpPort is not reachable; launching via start-chrome.ps1..." -ForegroundColor Yellow
-        & (Join-Path $scriptDir 'start-chrome.ps1') -CdpPort $CdpPort -ProfileDir $ProfileDir
+        $chromeParams = @{ CdpPort = $CdpPort; ProfileDir = $ProfileDir }
+        if (-not [string]::IsNullOrWhiteSpace($ProfileName)) { $chromeParams['ProfileName'] = $ProfileName }
+        & (Join-Path $scriptDir 'start-chrome.ps1') @chromeParams
     } else {
         Write-Warning "Chrome CDP on 127.0.0.1:$CdpPort is not reachable yet. Start Chrome via .\scripts\start-chrome.ps1 or pass -AutoStartChrome."
     }

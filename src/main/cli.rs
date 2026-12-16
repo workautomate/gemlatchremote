@@ -191,6 +191,48 @@ pub(super) enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Scan profiles inside a dedicated Chrome `--user-data-dir` or launch Chrome CDP with profile selection.
+    Chrome {
+        #[command(subcommand)]
+        action: ChromeAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum ChromeAction {
+    /// Scan and list Chrome profiles inside a dedicated `--user-data-dir`.
+    Profiles {
+        /// Dedicated Chrome `--user-data-dir` path (defaults to the platform GemLatch profile dir).
+        #[arg(long)]
+        profile_dir: Option<PathBuf>,
+        /// Output format: text or json.
+        #[arg(long, value_enum, default_value_t = DoctorCliFormat::Text)]
+        format: DoctorCliFormat,
+    },
+    /// Launch dedicated Chrome with loopback CDP, optionally scanning and letting you pick a profile.
+    Start {
+        /// Loopback Chrome CDP port (default 9222).
+        #[arg(long, default_value_t = 9222)]
+        cdp_port: u16,
+        /// Dedicated Chrome `--user-data-dir` path (defaults to the platform GemLatch profile dir).
+        #[arg(long)]
+        profile_dir: Option<PathBuf>,
+        /// Chrome `--profile-directory` name inside `--user-data-dir` (e.g. `Default`, `Profile 1`).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Always scan and prompt interactively to pick a profile before launching Chrome.
+        #[arg(long)]
+        pick: bool,
+        /// Never prompt interactively even when multiple profiles exist in a TTY.
+        #[arg(long)]
+        no_prompt: bool,
+        /// Initial URL to open (default `https://gemini.google.com/app`).
+        #[arg(long, default_value = "https://gemini.google.com/app")]
+        url: String,
+        /// Optional path to the Chrome/Chromium binary.
+        #[arg(long)]
+        chrome_path: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

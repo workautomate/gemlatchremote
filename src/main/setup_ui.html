@@ -325,7 +325,18 @@
 
         <div class="field">
           <label for="h_profile_dir" data-i18n="lbl_profile_dir">专用 Chrome Profile 目录</label>
-          <input id="h_profile_dir" type="text" oninput="renderAll()" />
+          <div class="row">
+            <input id="h_profile_dir" class="grow" type="text" oninput="renderAll()" />
+            <button type="button" onclick="scanChromeProfiles(false)">扫描 Profile</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="h_profile_name">Chrome 账号 Profile（--profile-directory，可选）</label>
+          <select id="h_profile_name" onchange="renderAll()">
+            <option value="">自动（上次使用的 Profile / 默认）</option>
+          </select>
+          <div id="chromeProfileHint" class="hint">点击「扫描 Profile」可列出该专用 <code>--user-data-dir</code> 中已登录的多个 Chrome Profile 并手动选择启动。</div>
         </div>
 
         <div class="row">
@@ -774,6 +785,7 @@ function buildHostArtifacts() {
   const hubMcpKey = val("h_hub_mcp_key");
   const binPath = val("h_gemlatch_bin") || (hostOs === "windows" ? "gemlatch.exe" : "gemlatch");
   const profileDir = val("h_profile_dir");
+  const profileName = val("h_profile_name");
   const tokenFile = val("h_token_file");
   const hubMcpKeyFile = val("h_hub_mcp_key_file");
   const stateDir = val("h_state_dir");
@@ -823,6 +835,7 @@ function buildHostArtifacts() {
       `  -ConfigFile '.\\broker.toml'`,
       `  -CdpPort ${cdpPort}`,
       `  -ProfileDir '${profileDir}'`,
+      ...(profileName ? [`  -ProfileName '${profileName}'`] : []),
       `  -LogDir '${logDir}'`,
       `  -MaxLogMB ${logMaxMb}`,
       `  -BrokerLogLevel '${logLevel}'`
@@ -850,6 +863,7 @@ function buildHostArtifacts() {
       `  -ConfigFile '.\\broker.toml'`,
       `  -CdpPort ${cdpPort}`,
       `  -ProfileDir '${profileDir}'`,
+      ...(profileName ? [`  -ProfileName '${profileName}'`] : []),
       `  -LogDir '${logDir}'`,
       `  -BrokerLogLevel '${logLevel}'`
     ];
@@ -898,7 +912,9 @@ function buildHostArtifacts() {
       "systemctl --user enable --now gemlatch-broker.service",
       "",
       "# Start dedicated Chrome CDP (127.0.0.1 only):",
-      `CDP_PORT=${cdpPort} PROFILE_DIR="${profileDir}" ./scripts/start-chrome.sh &`,
+      profileName
+        ? `CDP_PORT=${cdpPort} PROFILE_DIR="${profileDir}" PROFILE_NAME="${profileName}" ./scripts/start-chrome.sh &`
+        : `CDP_PORT=${cdpPort} PROFILE_DIR="${profileDir}" ./scripts/start-chrome.sh &`,
       "",
       cfMode === "token"
         ? `# Recommended: install Cloudflare Tunnel as a system service (zero custom supervisor needed):\n# sudo cloudflared service install "$(cat "${cfTokenFile}")"\ncloudflared tunnel run --token "$(cat "${cfTokenFile}")"`
@@ -1134,6 +1150,7 @@ async function detectEnv() {
       `<span>Chrome: <b style="color:${detected.chrome_path ? "var(--ok)" : "var(--warn)"}">${detected.chrome_path ? "已检测到" : "未找到"}</b></span>` +
       `<span>cloudflared: <b style="color:${detected.cloudflared_path ? "var(--ok)" : "var(--warn)"}">${detected.cloudflared_path ? "已检测到" : "未在 PATH"}</b></span>` +
       `<span>config.toml: <code>${detected.config_path || "N/A"}</code></span>`;
+    scanChromeProfiles(true);
   } catch (_) {
     document.getElementById("modeBadge").textContent = "Offline Preview Mode";
     document.getElementById("modeBadge").className = "pill warn";
@@ -1175,11 +1192,61 @@ async function generateHubMcpKey() {
   }
 }
 
+async function scanChromeProfiles(silent) {
+  const select = document.getElementById("h_profile_name");
+  const hint = document.getElementById("chromeProfileHint");
+  const prev = select.value;
+  try {
+    const res = await apiPost("/api/chrome-profiles", { profile_dir: val("h_profile_dir") || null });
+    const profiles = Array.isArray(res.profiles) ? res.profiles : [];
+    select.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = res.last_used
+      ? `自动（上次使用：${res.last_used}）`
+      : "自动（上次使用的 Profile / 默认）";
+    select.appendChild(autoOpt);
+    for (const p of profiles) {
+      const opt = document.createElement("option");
+      opt.value = p.directory;
+      let label = p.directory;
+      if (p.name && p.name !== p.directory) label += ` — ${p.name}`;
+      if (p.user_name) label += ` (${p.user_name})`;
+      else if (p.gaia_name && p.gaia_name !== p.name) label += ` (${p.gaia_name})`;
+      if (p.is_last_used) label += " [上次使用]";
+      opt.textContent = label;
+      select.appendChild(opt);
+    }
+    if (prev && profiles.some(p => p.directory === prev)) {
+      select.value = prev;
+    }
+    if (!res.exists) {
+      hint.textContent = `目录尚未创建（${res.profile_dir}），首次启动 Chrome 后将自动生成 Default Profile。`;
+    } else if (profiles.length === 0) {
+      hint.textContent = `已在 ${res.profile_dir} 中扫描，暂未发现已初始化的 Profile。`;
+    } else {
+      hint.textContent = `在 ${res.profile_dir} 中发现 ${profiles.length} 个 Profile，可从下拉框选择要用于 CDP 启动的账号。`;
+    }
+    if (!silent) {
+      toast(profiles.length > 0 ? `已扫描到 ${profiles.length} 个 Chrome Profile` : "未扫描到已有 Chrome Profile");
+    }
+    renderAll();
+  } catch (e) {
+    if (!silent) toast("扫描 Chrome Profile 失败：" + e.message);
+  }
+}
+
 async function launchChrome() {
   const port = parseInt(val("h_cdp_port") || "9222", 10);
+  const profileName = val("h_profile_name") || null;
   try {
-    const res = await apiPost("/api/launch-chrome", { cdp_port: port, profile_dir: val("h_profile_dir") || null });
-    toast(res.ok ? `已启动专用 Chrome (PID ${res.pid}, CDP ${res.cdp_port})` : `启动失败：${res.error}`);
+    const res = await apiPost("/api/launch-chrome", {
+      cdp_port: port,
+      profile_dir: val("h_profile_dir") || null,
+      profile_name: profileName
+    });
+    const profSuffix = res.profile_name ? `, Profile ${res.profile_name}` : "";
+    toast(res.ok ? `已启动专用 Chrome (PID ${res.pid}, CDP ${res.cdp_port}${profSuffix})` : `启动失败：${res.error}`);
   } catch (e) {
     toast("启动 Chrome 失败：" + e.message);
   }
