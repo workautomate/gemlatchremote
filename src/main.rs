@@ -50,6 +50,8 @@ struct UserConfig {
     broker_fallback_url: Option<String>,
     broker_token: Option<String>,
     broker_token_file: Option<std::path::PathBuf>,
+    cf_access_client_id: Option<String>,
+    cf_access_client_secret: Option<String>,
     client_id: Option<String>,
     log_level: Option<String>,
     log_file: Option<std::path::PathBuf>,
@@ -140,7 +142,30 @@ fn resolve_broker_token(
     resolved
 }
 
-fn init_logging(cli: &Cli, cfg: &UserConfig) {
+fn resolve_broker_file_config(cli: &Cli) -> Option<gemlatch::broker::BrokerFileConfig> {
+    let Commands::Broker(args) = cli.command.as_ref()? else {
+        return None;
+    };
+    let path = args.config.clone().or_else(|| {
+        std::env::var_os("GEMLATCH_BROKER_CONFIG")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    })?;
+    let expanded = expand_tilde(&path);
+    match gemlatch::broker::load_broker_file_config(&expanded) {
+        Ok(cfg) => Some(cfg),
+        Err(err) => {
+            eprintln!("gemlatch broker: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn init_logging(
+    cli: &Cli,
+    cfg: &UserConfig,
+    broker_file_cfg: Option<&gemlatch::broker::BrokerFileConfig>,
+) {
     let default_level = match &cli.command {
         None
         | Some(Commands::Broker(_))
@@ -148,6 +173,9 @@ fn init_logging(cli: &Cli, cfg: &UserConfig) {
         | Some(Commands::DelegateWorker { .. }) => gemlatch::logging::LogLevel::Info,
         Some(_) => gemlatch::logging::LogLevel::Warn,
     };
+    let cfg_log_level = broker_file_cfg
+        .and_then(|b| b.log_level.as_deref())
+        .or(cfg.log_level.as_deref());
     let level = if let Some(cli_level) = cli.log_level {
         cli_level.to_log_level()
     } else if let Ok(raw) = std::env::var("GEMLATCH_LOG")
@@ -160,13 +188,13 @@ fn init_logging(cli: &Cli, cfg: &UserConfig) {
                 default_level
             }
         }
-    } else if let Some(raw) = cfg.log_level.as_deref()
+    } else if let Some(raw) = cfg_log_level
         && !raw.trim().is_empty()
     {
         match gemlatch::logging::LogLevel::parse(raw) {
             Ok(parsed) => parsed,
             Err(err) => {
-                eprintln!("gemlatch: warning: config.toml log_level: {err}; using default level");
+                eprintln!("gemlatch: warning: config log_level: {err}; using default level");
                 default_level
             }
         }
@@ -182,6 +210,7 @@ fn init_logging(cli: &Cli, cfg: &UserConfig) {
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from)
         })
+        .or_else(|| broker_file_cfg.and_then(|b| b.log_file.clone()))
         .or_else(|| cfg.log_file.clone())
         .map(|p| expand_tilde(&p));
 
@@ -192,6 +221,7 @@ fn init_logging(cli: &Cli, cfg: &UserConfig) {
                 .ok()
                 .and_then(|v| v.trim().parse::<u64>().ok())
         })
+        .or_else(|| broker_file_cfg.and_then(|b| b.log_max_mb))
         .or(cfg.log_max_mb)
         .unwrap_or(gemlatch::logging::DEFAULT_LOG_MAX_MB);
 
@@ -395,7 +425,12 @@ async fn run(cli: Cli) -> AppResult<()> {
 async fn main() {
     let cli = Cli::parse();
     let startup_cfg = load_user_config();
-    init_logging(&cli, &startup_cfg);
+    gemlatch::broker::set_default_cf_access(
+        startup_cfg.cf_access_client_id.as_deref(),
+        startup_cfg.cf_access_client_secret.as_deref(),
+    );
+    let broker_file_cfg = resolve_broker_file_config(&cli);
+    init_logging(&cli, &startup_cfg, broker_file_cfg.as_ref());
     match cli.command {
         Some(Commands::Wait {
             task_id,
@@ -670,12 +705,28 @@ async fn main() {
             std::process::exit(code);
         }
         Some(Commands::Broker(args)) => {
+            let file_cfg = broker_file_cfg.unwrap_or_default();
+            let bind: SocketAddr = if let Some(addr) = args.bind {
+                addr
+            } else if let Some(raw) = file_cfg.bind.as_deref() {
+                match raw.trim().parse::<SocketAddr>() {
+                    Ok(addr) => addr,
+                    Err(error) => {
+                        eprintln!("gemlatch broker: invalid bind in broker.toml '{raw}': {error}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 3007))
+            };
             let raw_cidrs = if !args.allow_cidrs.is_empty() {
                 args.allow_cidrs
-            } else if let Ok(env_val) = std::env::var("GEMLATCH_BROKER_ALLOW_CIDRS") {
+            } else if let Ok(env_val) = std::env::var("GEMLATCH_BROKER_ALLOW_CIDRS")
+                && !env_val.trim().is_empty()
+            {
                 vec![env_val]
             } else {
-                Vec::new()
+                file_cfg.allow_cidrs.unwrap_or_default()
             };
             let allow_cidrs = match gemlatch::broker::parse_allow_cidrs(&raw_cidrs) {
                 Ok(cidrs) => cidrs,
@@ -684,17 +735,39 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
+            let token_file = expand_tilde(
+                &args
+                    .token_file
+                    .or(file_cfg.token_file)
+                    .unwrap_or_else(|| std::path::PathBuf::from(".runtime/broker.token")),
+            );
+            let state_dir = expand_tilde(
+                &args
+                    .state_dir
+                    .or(file_cfg.state_dir)
+                    .unwrap_or_else(|| std::path::PathBuf::from(".runtime/broker")),
+            );
+            let selectors_path = args
+                .selectors
+                .or(file_cfg.selectors)
+                .map(|p| expand_tilde(&p));
             let config = gemlatch::broker::BrokerConfig {
-                bind: args.bind,
+                bind,
                 allow_cidrs,
-                cdp_port: args.cdp_port,
-                token_file: args.token_file,
-                state_dir: args.state_dir,
-                selectors_path: args.selectors,
-                max_concurrency: args.max_concurrency,
-                default_ttl_sec: args.default_ttl_sec,
-                notify_webhook: args.notify_webhook,
-                novnc_url: args.novnc_url,
+                cdp_port: args.cdp_port.or(file_cfg.cdp_port).unwrap_or(9222),
+                token_file,
+                state_dir,
+                selectors_path,
+                max_concurrency: args
+                    .max_concurrency
+                    .or(file_cfg.max_concurrency)
+                    .unwrap_or(1),
+                default_ttl_sec: args
+                    .default_ttl_sec
+                    .or(file_cfg.default_ttl_sec)
+                    .unwrap_or(600),
+                notify_webhook: args.notify_webhook.or(file_cfg.notify_webhook),
+                novnc_url: args.novnc_url.or(file_cfg.novnc_url),
             };
             if let Err(error) = gemlatch::broker::run_broker_server(config).await {
                 eprintln!("gemlatch broker: {error}");

@@ -229,6 +229,11 @@ pub fn max_level() -> LogLevel {
     }
 }
 
+/// Dynamically update the active maximum log level at runtime without restarting.
+pub fn set_level(level: LogLevel) {
+    MAX_LEVEL.store(level as u8, Ordering::Relaxed);
+}
+
 /// Fast-path level check before formatting log arguments.
 #[inline]
 pub fn enabled(level: LogLevel) -> bool {

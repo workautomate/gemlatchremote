@@ -178,30 +178,34 @@ pub(super) struct SetupArgs {
 
 #[derive(Args)]
 pub(super) struct BrokerArgs {
+    /// Optional declarative broker.toml configuration file (env: GEMLATCH_BROKER_CONFIG).
+    /// CLI flags and environment variables override values from this file.
+    #[arg(long, value_name = "PATH")]
+    pub(super) config: Option<PathBuf>,
     /// Listen address for the broker (default 127.0.0.1:3007; use 0.0.0.0:3007 with --allow-cidrs for LAN + local tunnel).
-    #[arg(long, default_value = "127.0.0.1:3007")]
-    pub(super) bind: SocketAddr,
+    #[arg(long)]
+    pub(super) bind: Option<SocketAddr>,
     /// Allowed client IP/CIDR blocks for non-loopback direct connections (e.g. 192.168.0.0/16,10.0.0.0/8; or GEMLATCH_BROKER_ALLOW_CIDRS env). Loopback is always allowed.
     #[arg(long = "allow-cidrs", value_delimiter = ',')]
     pub(super) allow_cidrs: Vec<String>,
-    /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host.
-    #[arg(long, default_value_t = 9222)]
-    pub(super) cdp_port: u16,
-    /// Path to the 43-char 256-bit Bearer token file (auto-created with 0600 if missing).
-    #[arg(long, default_value = ".runtime/broker.token")]
-    pub(super) token_file: PathBuf,
-    /// Directory for persisted cooldowns and ephemeral attachment staging.
-    #[arg(long, default_value = ".runtime/broker")]
-    pub(super) state_dir: PathBuf,
+    /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host (default 9222).
+    #[arg(long)]
+    pub(super) cdp_port: Option<u16>,
+    /// Path to the 43-char 256-bit Bearer token file (auto-created with 0600 if missing; default .runtime/broker.token).
+    #[arg(long)]
+    pub(super) token_file: Option<PathBuf>,
+    /// Directory for persisted cooldowns and ephemeral attachment staging (default .runtime/broker).
+    #[arg(long)]
+    pub(super) state_dir: Option<PathBuf>,
     /// Optional TOML file overriding built-in Gemini Web DOM selectors.
     #[arg(long)]
     pub(super) selectors: Option<PathBuf>,
     /// Maximum concurrent browser sessions (default 1).
-    #[arg(long, default_value_t = 1)]
-    pub(super) max_concurrency: usize,
-    /// Default session lease TTL in seconds before orphan reclamation.
-    #[arg(long, default_value_t = 600)]
-    pub(super) default_ttl_sec: u64,
+    #[arg(long)]
+    pub(super) max_concurrency: Option<usize>,
+    /// Default session lease TTL in seconds before orphan reclamation (default 600).
+    #[arg(long)]
+    pub(super) default_ttl_sec: Option<u64>,
     /// Optional webhook URL notified when human intervention is required.
     #[arg(long)]
     pub(super) notify_webhook: Option<String>,

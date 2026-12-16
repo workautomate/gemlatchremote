@@ -56,6 +56,11 @@ struct SwitchWorkspaceRequest {
     root: String,
 }
 
+#[derive(serde::Deserialize)]
+struct LocalLogLevelRequest {
+    level: String,
+}
+
 pub(super) struct WorkspaceManager {
     pub(super) workspace_lock: std::sync::Mutex<
         std::collections::HashMap<PathBuf, gemlatch::runtime_state::WorkspaceLock>,
@@ -422,7 +427,25 @@ pub(super) fn app_with_max_mcp_body(
                     "active_task_id": bus.as_ref().and_then(|b| b.active_task_id()),
                     "in_flight_calls": bus.as_ref().map_or(0, |b| b.in_flight_calls()),
                     "write_paused": state.server.is_write_paused(),
+                    "log_level": gemlatch::logging::max_level().as_str().to_ascii_lowercase(),
                 }))
+            }),
+        )
+        .route(
+            "/local/log-level",
+            post(|Json(req): Json<LocalLogLevelRequest>| async move {
+                match gemlatch::logging::LogLevel::parse(&req.level) {
+                    Ok(parsed) => {
+                        gemlatch::logging::set_level(parsed);
+                        let lvl = parsed.as_str().to_ascii_lowercase();
+                        gemlatch::log_info!(
+                            target: "gemlatch::server",
+                            "runtime log level updated to '{lvl}'"
+                        );
+                        Ok(Json(json!({ "ok": true, "log_level": lvl })))
+                    }
+                    Err(msg) => Err((StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))),
+                }
             }),
         )
         .route(

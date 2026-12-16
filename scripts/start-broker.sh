@@ -6,6 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+BROKER_CONFIG="${BROKER_CONFIG:-}"
 BIND_ADDR="${BIND_ADDR:-127.0.0.1:3007}"
 ALLOW_CIDRS="${ALLOW_CIDRS:-}"
 CDP_PORT="${CDP_PORT:-9222}"
@@ -34,15 +35,19 @@ if [[ -z "$GEMLATCH_BIN" ]]; then
   fi
 fi
 
-CMD=(
-  "$GEMLATCH_BIN" broker
-  --bind "$BIND_ADDR"
-  --cdp-port "$CDP_PORT"
-  --token-file "$TOKEN_FILE"
-  --state-dir "$STATE_DIR"
-  --max-concurrency "$MAX_CONCURRENCY"
-  --default-ttl-sec "$DEFAULT_TTL_SEC"
-)
+CMD=("$GEMLATCH_BIN" broker)
+if [[ -n "$BROKER_CONFIG" ]]; then
+  CMD+=(--config "$BROKER_CONFIG")
+else
+  CMD+=(
+    --bind "$BIND_ADDR"
+    --cdp-port "$CDP_PORT"
+    --token-file "$TOKEN_FILE"
+    --state-dir "$STATE_DIR"
+    --max-concurrency "$MAX_CONCURRENCY"
+    --default-ttl-sec "$DEFAULT_TTL_SEC"
+  )
+fi
 
 if [[ -n "$ALLOW_CIDRS" ]]; then
   CMD+=(--allow-cidrs "$ALLOW_CIDRS")

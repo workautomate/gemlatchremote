@@ -1,6 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
+    [string]$ConfigFile = '',
     [string]$BindAddr = '127.0.0.1:3007',
     [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
@@ -60,15 +61,19 @@ if (-not $cdpReady) {
     }
 }
 
-$brokerArgs = @(
-    'broker',
-    '--bind', $BindAddr,
-    '--cdp-port', $CdpPort.ToString(),
-    '--token-file', $TokenFile,
-    '--state-dir', $StateDir,
-    '--max-concurrency', $MaxConcurrency.ToString(),
-    '--default-ttl-sec', $DefaultTtlSec.ToString()
-)
+$brokerArgs = @('broker')
+if (-not [string]::IsNullOrWhiteSpace($ConfigFile)) {
+    $brokerArgs += @('--config', $ConfigFile)
+} else {
+    $brokerArgs += @(
+        '--bind', $BindAddr,
+        '--cdp-port', $CdpPort.ToString(),
+        '--token-file', $TokenFile,
+        '--state-dir', $StateDir,
+        '--max-concurrency', $MaxConcurrency.ToString(),
+        '--default-ttl-sec', $DefaultTtlSec.ToString()
+    )
+}
 
 if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
     $brokerArgs += @('--allow-cidrs', $AllowCidrs)
