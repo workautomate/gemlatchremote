@@ -261,47 +261,45 @@ impl AgentRegistry {
     /// Serve a single upgraded workstation WebSocket connection until close or timeout.
     pub async fn serve_agent_websocket(self: Arc<Self>, mut socket: WebSocket) {
         // 1. Require Hello frame within HELLO_TIMEOUT_SEC.
-        let hello = match tokio::time::timeout(
-            Duration::from_secs(HELLO_TIMEOUT_SEC),
-            socket.next(),
-        )
-        .await
-        {
-            Ok(Some(Ok(Message::Text(txt)))) => match serde_json::from_str::<TunnelControlFrame>(&txt)
+        let hello =
+            match tokio::time::timeout(Duration::from_secs(HELLO_TIMEOUT_SEC), socket.next()).await
             {
-                Ok(TunnelControlFrame::Hello {
-                    protocol_version,
-                    client_id,
-                    mention,
-                    workspace_hint,
-                    version,
-                    max_inflight,
-                }) => (
-                    protocol_version,
-                    client_id,
-                    mention,
-                    workspace_hint,
-                    version,
-                    max_inflight,
-                ),
-                Ok(_) => {
+                Ok(Some(Ok(Message::Text(txt)))) => {
+                    match serde_json::from_str::<TunnelControlFrame>(&txt) {
+                        Ok(TunnelControlFrame::Hello {
+                            protocol_version,
+                            client_id,
+                            mention,
+                            workspace_hint,
+                            version,
+                            max_inflight,
+                        }) => (
+                            protocol_version,
+                            client_id,
+                            mention,
+                            workspace_hint,
+                            version,
+                            max_inflight,
+                        ),
+                        Ok(_) => {
+                            let _ = socket.close().await;
+                            return;
+                        }
+                        Err(err) => {
+                            crate::log_warn!(
+                                target: "gemlatch::broker::tunnel",
+                                "invalid Hello frame on /broker/v1/agent-ws: {err}"
+                            );
+                            let _ = socket.close().await;
+                            return;
+                        }
+                    }
+                }
+                _ => {
                     let _ = socket.close().await;
                     return;
                 }
-                Err(err) => {
-                    crate::log_warn!(
-                        target: "gemlatch::broker::tunnel",
-                        "invalid Hello frame on /broker/v1/agent-ws: {err}"
-                    );
-                    let _ = socket.close().await;
-                    return;
-                }
-            },
-            _ => {
-                let _ = socket.close().await;
-                return;
-            }
-        };
+            };
 
         let (protocol_version, raw_client_id, mention, workspace_hint, version, req_max_inflight) =
             hello;
@@ -393,11 +391,9 @@ impl AgentRegistry {
 
         // 4. Reader loop with 60s dead-peer timeout.
         loop {
-            let next_msg = tokio::time::timeout(
-                Duration::from_secs(HEARTBEAT_TIMEOUT_SEC),
-                ws_stream.next(),
-            )
-            .await;
+            let next_msg =
+                tokio::time::timeout(Duration::from_secs(HEARTBEAT_TIMEOUT_SEC), ws_stream.next())
+                    .await;
 
             let msg = match next_msg {
                 Ok(Some(Ok(m))) => m,
@@ -556,12 +552,7 @@ impl AgentRegistry {
         }
     }
 
-    fn fail_inflight_for_connection(
-        &self,
-        connection_id: &str,
-        status: StatusCode,
-        message: &str,
-    ) {
+    fn fail_inflight_for_connection(&self, connection_id: &str, status: StatusCode, message: &str) {
         let failed: Vec<InflightRequest> = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = inner
@@ -614,9 +605,9 @@ impl AgentRegistry {
     ) -> Result<String, (StatusCode, &'static str, String)> {
         let now = unix_now();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner
-            .mcp_session_routes
-            .retain(|_, route| now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC);
+        inner.mcp_session_routes.retain(|_, route| {
+            now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC
+        });
 
         // Mode B: explicit `/mcp/by-client/{client_id}/{hub_key}`.
         if let Some(explicit) = explicit_client_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -781,9 +772,10 @@ impl AgentRegistry {
         }
 
         if body.is_empty() {
-            let frame = encode_binary_chunk(ChunkKind::ReqBody, &req_id, true, &[]).map_err(
-                |err| tunnel_err(StatusCode::INTERNAL_SERVER_ERROR, "encode_failed", err),
-            )?;
+            let frame =
+                encode_binary_chunk(ChunkKind::ReqBody, &req_id, true, &[]).map_err(|err| {
+                    tunnel_err(StatusCode::INTERNAL_SERVER_ERROR, "encode_failed", err)
+                })?;
             if agent_tx.send(OutboundWsFrame::Binary(frame)).await.is_err() {
                 return Err(tunnel_err(
                     StatusCode::SERVICE_UNAVAILABLE,

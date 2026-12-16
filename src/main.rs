@@ -427,10 +427,7 @@ async fn run(cli: Cli) -> AppResult<()> {
             .or_else(|| user_cfg.mention.clone())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let workspace_hint = root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(str::to_owned);
+        let workspace_hint = root.file_name().and_then(|s| s.to_str()).map(str::to_owned);
         let tunnel_cfg = gemlatch::broker::AgentTunnelConfig {
             broker_url: broker_url.clone(),
             broker_fallback_url,

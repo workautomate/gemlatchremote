@@ -231,7 +231,10 @@ impl BrokerClient {
         }
     }
 
-    pub(crate) fn auth_headers(&self, accept: &'static str) -> Result<HeaderMap, BrokerClientError> {
+    pub(crate) fn auth_headers(
+        &self,
+        accept: &'static str,
+    ) -> Result<HeaderMap, BrokerClientError> {
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT, HeaderValue::from_static(accept));
         let auth_val = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {

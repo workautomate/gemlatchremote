@@ -612,7 +612,9 @@ async fn dispatch_hub_mcp(
             broker_err(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "mcp_body_too_large",
-                format!("failed to read MCP request body (max {MAX_HUB_MCP_BODY_BYTES} bytes): {err}"),
+                format!(
+                    "failed to read MCP request body (max {MAX_HUB_MCP_BODY_BYTES} bytes): {err}"
+                ),
                 None,
             )
         })?;
@@ -2162,23 +2164,25 @@ mod tests {
         // Mock local MCP gateway on 127.0.0.1 accepting only `/mcp/local_test_key`.
         let mock_mcp = Router::new().route(
             "/mcp/{secret_key}",
-            post(|AxumPath(secret_key): AxumPath<String>, body: axum::body::Bytes| async move {
-                assert_eq!(secret_key, "local_test_key");
-                let mut resp = Response::builder()
-                    .status(StatusCode::OK)
-                    .header("content-type", "application/json")
-                    .header("mcp-session-id", "sess-e2e-1")
-                    .body(axum::body::Body::from(format!(
-                        "{{\"echo\":{}}}",
-                        String::from_utf8_lossy(&body)
-                    )))
-                    .unwrap();
-                resp.headers_mut().insert(
-                    HeaderName::from_static("x-mock-local"),
-                    HeaderValue::from_static("ok"),
-                );
-                resp
-            }),
+            post(
+                |AxumPath(secret_key): AxumPath<String>, body: axum::body::Bytes| async move {
+                    assert_eq!(secret_key, "local_test_key");
+                    let mut resp = Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/json")
+                        .header("mcp-session-id", "sess-e2e-1")
+                        .body(axum::body::Body::from(format!(
+                            "{{\"echo\":{}}}",
+                            String::from_utf8_lossy(&body)
+                        )))
+                        .unwrap();
+                    resp.headers_mut().insert(
+                        HeaderName::from_static("x-mock-local"),
+                        HeaderValue::from_static("ok"),
+                    );
+                    resp
+                },
+            ),
         );
         let mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mcp_port = mcp_listener.local_addr().unwrap().port();
@@ -2249,7 +2253,9 @@ mod tests {
 
         // Mode B: `/mcp/by-client/pc-e2e/{hub_key}` succeeds, unknown client returns 503.
         let ok_b = http
-            .post(format!("http://{broker_addr}/mcp/by-client/pc-e2e/{hub_key}"))
+            .post(format!(
+                "http://{broker_addr}/mcp/by-client/pc-e2e/{hub_key}"
+            ))
             .header("content-type", "application/json")
             .body("{\"id\":2}")
             .send()
@@ -2259,7 +2265,9 @@ mod tests {
         assert_eq!(ok_b.text().await.unwrap(), "{\"echo\":{\"id\":2}}");
 
         let offline = http
-            .post(format!("http://{broker_addr}/mcp/by-client/pc-offline/{hub_key}"))
+            .post(format!(
+                "http://{broker_addr}/mcp/by-client/pc-offline/{hub_key}"
+            ))
             .body("{}")
             .send()
             .await

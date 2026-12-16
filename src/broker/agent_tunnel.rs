@@ -122,8 +122,14 @@ pub async fn run_agent_tunnel(config: AgentTunnelConfig, shutdown: CancellationT
         };
 
         let mut reset_backoff = false;
-        match run_single_ws_session(&config, &client, max_inflight, &shutdown, &mut reset_backoff)
-            .await
+        match run_single_ws_session(
+            &config,
+            &client,
+            max_inflight,
+            &shutdown,
+            &mut reset_backoff,
+        )
+        .await
         {
             Ok(()) => {
                 if shutdown.is_cancelled() {
@@ -444,8 +450,13 @@ async fn forward_to_local_mcp(
     let req_method = match reqwest::Method::from_bytes(method.as_bytes()) {
         Ok(m) => m,
         Err(_) => {
-            send_resp_error(&out_tx, &req_id, 400, &format!("invalid HTTP method '{method}'"))
-                .await;
+            send_resp_error(
+                &out_tx,
+                &req_id,
+                400,
+                &format!("invalid HTTP method '{method}'"),
+            )
+            .await;
             return;
         }
     };
@@ -556,8 +567,7 @@ async fn forward_to_local_mcp(
                 }
             }
             Ok(None) => {
-                if let Ok(eof_frame) =
-                    encode_binary_chunk(ChunkKind::RespBody, &req_id, true, &[])
+                if let Ok(eof_frame) = encode_binary_chunk(ChunkKind::RespBody, &req_id, true, &[])
                 {
                     let _ = out_tx.send(Message::Binary(eof_frame)).await;
                 }
