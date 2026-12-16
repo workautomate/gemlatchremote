@@ -1,30 +1,37 @@
-//! Pure-Rust HTTP/1.1 client (plus zero-crate `curl` TLS transport for `https://`)
-//! for talking to a remote `gemlatch broker` (e.g. behind `cloudflared` or `Caddy`,
+//! Native Rust pooled HTTP/HTTPS client (`reqwest` + `rustls` + HTTP/2 + Keep-Alive)
+//! for talking to a remote `gemlatch broker` (e.g. behind Cloudflare Tunnel / Access,
 //! or over a private Tailscale / WireGuard / LAN link) with Bearer token auth.
 //!
 //! Deliberately separate from `crate::local_http` so the loopback-only invariant
 //! for local gateway control & local Chrome CDP remains untouched.
 
-use std::io::{self, Write};
-use std::process::Stdio;
+use std::io;
 use std::sync::{LazyLock, RwLock};
 use std::time::Duration;
 
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tempfile::NamedTempFile;
 use thiserror::Error;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio::process::Command;
 
 use super::protocol::*;
 
-const MAX_RESPONSE_HEADERS: usize = 64 * 1024;
 const MAX_RESPONSE_BODY: usize = 16 * 1024 * 1024;
 
 static DEFAULT_CF_ACCESS: LazyLock<RwLock<(Option<String>, Option<String>)>> =
     LazyLock::new(|| RwLock::new((None, None)));
+
+static SHARED_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(4)
+        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("gemlatch/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("reqwest rustls HTTP client must initialize")
+});
 
 /// Configure process-wide Cloudflare Access Service Token headers attached to
 /// outgoing remote Broker requests (`CF-Access-Client-Id` & `CF-Access-Client-Secret`).
@@ -399,185 +406,76 @@ impl BrokerClient {
                 "broker request path contains invalid characters".into(),
             ));
         }
-        if self.use_tls {
-            return self.request_raw_https(method, path, body, timeout).await;
-        }
-
         let timeout_ms = timeout.as_millis() as u64;
-        let host = self.host.clone();
-        let port = self.port;
-        let token = self.token.clone();
-        let cf_id = self.cf_access_client_id.clone();
-        let cf_secret = self.cf_access_client_secret.clone();
-        let body_owned = body.map(str::to_owned);
-        let path_owned = path.to_owned();
-        let method_owned = method.to_owned();
-
-        let fut = async move {
-            let mut stream = TcpStream::connect((host.as_str(), port)).await?;
-            let host_header = if host.contains(':') {
-                format!("[{host}]:{port}")
-            } else {
-                format!("{host}:{port}")
-            };
-            let mut req = format!(
-                "{method_owned} {path_owned} HTTP/1.1\r\n\
-                 Host: {host_header}\r\n\
-                 Authorization: Bearer {token}\r\n\
-                 Accept: application/json\r\n\
-                 Connection: close\r\n"
-            );
-            if let (Some(id), Some(secret)) = (&cf_id, &cf_secret) {
-                req.push_str(&format!(
-                    "CF-Access-Client-Id: {id}\r\nCF-Access-Client-Secret: {secret}\r\n"
-                ));
-            }
-            if let Some(payload) = &body_owned {
-                req.push_str(&format!(
-                    "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
-                    payload.len()
-                ));
-            } else {
-                req.push_str("\r\n");
-            }
-            stream.write_all(req.as_bytes()).await?;
-            stream.flush().await?;
-            read_http_response(&mut stream).await
-        };
-
-        tokio::time::timeout(timeout, fut)
-            .await
-            .map_err(|_| BrokerClientError::Timeout(timeout_ms))?
-    }
-
-    async fn request_raw_https(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&str>,
-        timeout: Duration,
-    ) -> Result<(u16, String), BrokerClientError> {
-        let timeout_ms = timeout.as_millis() as u64;
-        let authority = match (self.host.contains(':'), self.port == 443) {
+        let scheme = if self.use_tls { "https" } else { "http" };
+        let default_port = if self.use_tls { 443 } else { 80 };
+        let authority = match (self.host.contains(':'), self.port == default_port) {
             (true, true) => format!("[{}]", self.host),
             (true, false) => format!("[{}]:{}", self.host, self.port),
             (false, true) => self.host.clone(),
             (false, false) => format!("{}:{}", self.host, self.port),
         };
-        let url = format!("https://{authority}{path}");
+        let url = format!("{scheme}://{authority}{path}");
+        let req_method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| BrokerClientError::Protocol(format!("invalid HTTP method '{method}'")))?;
 
-        // Pass the Bearer token via an ephemeral 0600 curl config file (`-K`) so it
-        // never appears in process command-line arguments (`ps`).
-        let mut cfg_file = NamedTempFile::new()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = cfg_file
-                .as_file()
-                .set_permissions(std::fs::Permissions::from_mode(0o600));
-        }
-        let escaped_token = self.token.replace('\\', "\\\\").replace('"', "\\\"");
-        writeln!(
-            cfg_file,
-            "header = \"Authorization: Bearer {escaped_token}\""
-        )?;
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        let auth_val = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
+            BrokerClientError::Protocol("broker token contains invalid header characters".into())
+        })?;
+        headers.insert(AUTHORIZATION, auth_val);
         if let (Some(id), Some(secret)) = (&self.cf_access_client_id, &self.cf_access_client_secret)
         {
-            let escaped_id = id.replace('\\', "\\\\").replace('"', "\\\"");
-            let escaped_secret = secret.replace('\\', "\\\\").replace('"', "\\\"");
-            writeln!(cfg_file, "header = \"CF-Access-Client-Id: {escaped_id}\"")?;
-            writeln!(
-                cfg_file,
-                "header = \"CF-Access-Client-Secret: {escaped_secret}\""
-            )?;
-        }
-        cfg_file.flush()?;
-
-        let max_time_sec = timeout.as_secs().max(1);
-        let connect_timeout_sec = max_time_sec.clamp(1, 15);
-        let mut cmd = Command::new("curl");
-        cmd.arg("-sS")
-            .arg("-X")
-            .arg(method)
-            .arg("-K")
-            .arg(cfg_file.path())
-            .arg("-H")
-            .arg("Accept: application/json")
-            .arg("-w")
-            .arg("\n%{http_code}")
-            .arg("--max-time")
-            .arg(max_time_sec.to_string())
-            .arg("--connect-timeout")
-            .arg(connect_timeout_sec.to_string());
-        if body.is_some() {
-            cmd.arg("-H")
-                .arg("Content-Type: application/json")
-                .arg("--data-binary")
-                .arg("@-");
-            cmd.stdin(Stdio::piped());
-        } else {
-            cmd.stdin(Stdio::null());
-        }
-        cmd.arg("--")
-            .arg(&url)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            BrokerClientError::Io(io::Error::new(
-                e.kind(),
-                format!("failed to launch system 'curl' for HTTPS broker request: {e}"),
-            ))
-        })?;
-
-        if let Some(payload) = body
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            stdin.write_all(payload.as_bytes()).await?;
-            stdin.shutdown().await?;
+            let id_val = HeaderValue::from_str(id).map_err(|_| {
+                BrokerClientError::Protocol(
+                    "CF-Access-Client-Id contains invalid header characters".into(),
+                )
+            })?;
+            let secret_val = HeaderValue::from_str(secret).map_err(|_| {
+                BrokerClientError::Protocol(
+                    "CF-Access-Client-Secret contains invalid header characters".into(),
+                )
+            })?;
+            headers.insert("CF-Access-Client-Id", id_val);
+            headers.insert("CF-Access-Client-Secret", secret_val);
         }
 
-        let output = tokio::time::timeout(
-            timeout.saturating_add(Duration::from_secs(2)),
-            child.wait_with_output(),
-        )
-        .await
-        .map_err(|_| BrokerClientError::Timeout(timeout_ms))??;
+        let mut req = SHARED_HTTP_CLIENT
+            .request(req_method, &url)
+            .headers(headers)
+            .timeout(timeout);
+        if let Some(payload) = body {
+            req = req
+                .header(CONTENT_TYPE, "application/json")
+                .body(payload.to_owned());
+        }
 
-        drop(cfg_file);
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            if output.status.code() == Some(28) {
-                return Err(BrokerClientError::Timeout(timeout_ms));
+        let mut resp = req.send().await.map_err(|err| {
+            if err.is_timeout() {
+                BrokerClientError::Timeout(timeout_ms)
+            } else {
+                BrokerClientError::Io(io::Error::other(err.to_string()))
             }
-            return Err(BrokerClientError::Io(io::Error::other(format!(
-                "curl HTTPS request failed (exit {:?}): {stderr}",
-                output.status.code()
-            ))));
-        }
-
-        if output.stdout.len() > MAX_RESPONSE_BODY + 16 {
-            return Err(BrokerClientError::Protocol(
-                "response exceeds 16 MiB".into(),
-            ));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let Some((resp_body, code_str)) = stdout.rsplit_once('\n') else {
-            return Err(BrokerClientError::Protocol(
-                "missing HTTP status trailer from curl".into(),
-            ));
-        };
-        let status = code_str.trim().parse::<u16>().map_err(|_| {
-            BrokerClientError::Protocol(format!("invalid HTTP status '{code_str}'"))
         })?;
-        if status == 0 {
-            return Err(BrokerClientError::Protocol(
-                "curl returned HTTP status 000 (connection failed)".into(),
-            ));
+
+        let status = resp.status().as_u16();
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|err| {
+            if err.is_timeout() {
+                BrokerClientError::Timeout(timeout_ms)
+            } else {
+                BrokerClientError::Io(io::Error::other(err.to_string()))
+            }
+        })? {
+            if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY {
+                return Err(BrokerClientError::Protocol(
+                    "response exceeds 16 MiB".into(),
+                ));
+            }
+            buf.extend_from_slice(&chunk);
         }
-        Ok((status, resp_body.to_owned()))
+        Ok((status, String::from_utf8_lossy(&buf).into_owned()))
     }
 }
 
@@ -620,171 +518,6 @@ fn parse_host_port(authority: &str, default_port: Option<u16>) -> Option<(String
         return Some((host.to_owned(), port));
     }
     Some((authority.to_owned(), default_port?))
-}
-
-async fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String), BrokerClientError> {
-    let mut buf = Vec::new();
-    let mut tmp = vec![0u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        let n = stream.read(&mut tmp).await?;
-        if n == 0 {
-            return Err(BrokerClientError::Protocol(
-                "connection closed before HTTP headers completed".into(),
-            ));
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.len() > MAX_RESPONSE_HEADERS {
-            return Err(BrokerClientError::Protocol(
-                "HTTP headers exceed 64 KiB".into(),
-            ));
-        }
-    };
-
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| BrokerClientError::Protocol("missing HTTP status code".into()))?;
-
-    let mut content_length: Option<usize> = None;
-    let mut is_chunked = false;
-    for line in head.lines().skip(1) {
-        if let Some((name, val)) = line.split_once(':') {
-            let lower = name.trim().to_ascii_lowercase();
-            if lower == "content-length" {
-                content_length = val.trim().parse::<usize>().ok();
-            } else if lower == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
-            }
-        }
-    }
-
-    let mut body = buf.split_off(header_end + 4);
-    if is_chunked {
-        loop {
-            if chunked_body_complete(&body)? {
-                break;
-            }
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
-                if !chunked_body_complete(&body)? {
-                    return Err(BrokerClientError::Protocol(
-                        "truncated chunked HTTP response body".into(),
-                    ));
-                }
-                break;
-            }
-            body.extend_from_slice(&tmp[..n]);
-            if body.len() > MAX_RESPONSE_BODY {
-                return Err(BrokerClientError::Protocol(
-                    "response exceeds 16 MiB".into(),
-                ));
-            }
-        }
-        let decoded = decode_chunked(&body)?;
-        return Ok((status, String::from_utf8_lossy(&decoded).into_owned()));
-    }
-
-    if let Some(expected) = content_length {
-        if expected > MAX_RESPONSE_BODY {
-            return Err(BrokerClientError::Protocol(
-                "response exceeds 16 MiB".into(),
-            ));
-        }
-        while body.len() < expected {
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
-                return Err(BrokerClientError::Protocol(format!(
-                    "truncated HTTP response body: expected {expected} bytes, got {}",
-                    body.len()
-                )));
-            }
-            body.extend_from_slice(&tmp[..n]);
-        }
-        body.truncate(expected);
-    } else {
-        loop {
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&tmp[..n]);
-            if body.len() > MAX_RESPONSE_BODY {
-                return Err(BrokerClientError::Protocol(
-                    "response exceeds 16 MiB".into(),
-                ));
-            }
-        }
-    }
-
-    Ok((status, String::from_utf8_lossy(&body).into_owned()))
-}
-
-fn chunked_body_complete(raw: &[u8]) -> Result<bool, BrokerClientError> {
-    let mut pos = 0;
-    loop {
-        let Some(crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            return Ok(false);
-        };
-        let size_line = std::str::from_utf8(&raw[pos..pos + crlf])
-            .map_err(|_| BrokerClientError::Protocol("invalid chunk size UTF-8".into()))?;
-        let hex = size_line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(hex, 16)
-            .map_err(|_| BrokerClientError::Protocol(format!("invalid chunk size '{hex}'")))?;
-        pos += crlf + 2;
-        if size == 0 {
-            let rest = &raw[pos..];
-            if rest.starts_with(b"\r\n") || rest.windows(4).any(|w| w == b"\r\n\r\n") {
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        let Some(next_pos) = pos.checked_add(size).and_then(|p| p.checked_add(2)) else {
-            return Err(BrokerClientError::Protocol("chunk size overflow".into()));
-        };
-        if next_pos > raw.len() {
-            return Ok(false);
-        }
-        if &raw[pos + size..next_pos] != b"\r\n" {
-            return Err(BrokerClientError::Protocol(
-                "missing CRLF after chunk payload".into(),
-            ));
-        }
-        pos = next_pos;
-    }
-}
-
-fn decode_chunked(raw: &[u8]) -> Result<Vec<u8>, BrokerClientError> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos < raw.len() {
-        let Some(crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_line = std::str::from_utf8(&raw[pos..pos + crlf])
-            .map_err(|_| BrokerClientError::Protocol("invalid chunk size UTF-8".into()))?;
-        let hex = size_line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(hex, 16)
-            .map_err(|_| BrokerClientError::Protocol(format!("invalid chunk size '{hex}'")))?;
-        pos += crlf + 2;
-        if size == 0 {
-            break;
-        }
-        if pos + size > raw.len() {
-            return Err(BrokerClientError::Protocol("truncated chunk body".into()));
-        }
-        out.extend_from_slice(&raw[pos..pos + size]);
-        pos += size;
-        if raw.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
-        }
-    }
-    Ok(out)
 }
 
 /// Choose between a preferred primary broker URL (typically a fast LAN address)
@@ -845,21 +578,6 @@ pub async fn resolve_reachable_broker_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decode_chunked_does_not_truncate_on_embedded_zero_crlf_crlf() {
-        let payload = b"{\"text\":\"prefix 0\r\n\r\n suffix\"}";
-        let mut wire = format!("{:x}\r\n", payload.len()).into_bytes();
-        wire.extend_from_slice(payload);
-        wire.extend_from_slice(b"\r\n");
-
-        // Partial stream containing `0\r\n\r\n` inside chunk data must NOT be treated as complete.
-        assert!(!chunked_body_complete(&wire).unwrap());
-
-        wire.extend_from_slice(b"0\r\n\r\n");
-        assert!(chunked_body_complete(&wire).unwrap());
-        assert_eq!(decode_chunked(&wire).unwrap(), payload);
-    }
 
     #[test]
     fn https_url_parsing_and_header_injection_guards() {
