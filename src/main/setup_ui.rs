@@ -628,7 +628,8 @@ fn spawn_dedicated_chrome(
     if let Some(name) = profile_name {
         gemlatch::chrome_profile::validate_profile_directory(name)?;
     }
-    fs::create_dir_all(profile_dir).map_err(|err| format!("failed to create profile dir: {err}"))?;
+    fs::create_dir_all(profile_dir)
+        .map_err(|err| format!("failed to create profile dir: {err}"))?;
     let mut cmd = std::process::Command::new(chrome_path);
     cmd.args([
         "--remote-debugging-address=127.0.0.1".to_owned(),
@@ -819,30 +820,27 @@ pub(super) fn run_chrome_start(
         None => expand_tilde(Path::new(&default_profile_dir())),
     };
 
-    let selected_profile = if let Some(raw) = profile
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(gemlatch::chrome_profile::validate_profile_directory(raw)?.to_owned())
-    } else if pick || (!no_prompt && io::stdin().is_terminal()) {
-        let scan = gemlatch::chrome_profile::scan_chrome_profiles(&dir);
-        if scan.profiles.is_empty() {
-            if pick {
-                eprintln!(
-                    "No existing Chrome profiles found in {}; launching with default profile.",
-                    scan.profile_dir
-                );
+    let selected_profile =
+        if let Some(raw) = profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(gemlatch::chrome_profile::validate_profile_directory(raw)?.to_owned())
+        } else if pick || (!no_prompt && io::stdin().is_terminal()) {
+            let scan = gemlatch::chrome_profile::scan_chrome_profiles(&dir);
+            if scan.profiles.is_empty() {
+                if pick {
+                    eprintln!(
+                        "No existing Chrome profiles found in {}; launching with default profile.",
+                        scan.profile_dir
+                    );
+                }
+                None
+            } else if pick || scan.profiles.len() >= 2 {
+                prompt_select_chrome_profile(&scan)?
+            } else {
+                None
             }
-            None
-        } else if pick || scan.profiles.len() >= 2 {
-            prompt_select_chrome_profile(&scan)?
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
     let pid = spawn_dedicated_chrome(
         &resolved_chrome,

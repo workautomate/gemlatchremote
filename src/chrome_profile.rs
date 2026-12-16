@@ -285,7 +285,10 @@ mod tests {
         assert!(scan.exists);
         assert_eq!(scan.last_used.as_deref(), Some("Profile 2"));
         let dirs: Vec<&str> = scan.profiles.iter().map(|p| p.directory.as_str()).collect();
-        assert_eq!(dirs, vec!["Default", "Profile 1", "Profile 2", "Profile 10"]);
+        assert_eq!(
+            dirs,
+            vec!["Default", "Profile 1", "Profile 2", "Profile 10"]
+        );
         assert_eq!(scan.profiles[0].name, "Personal");
         assert_eq!(
             scan.profiles[0].user_name.as_deref(),
