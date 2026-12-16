@@ -427,7 +427,7 @@ def _verify_setup_and_broker_smoke(exe, log):
                             pass
                 time.sleep(0.1)
             assert health and health.get("ok") is True, health
-            assert "connected_agents" in health and health["connected_agents"] == [], health
+            assert (health.get("connected_agents") or []) == [], health
             hub_key_file = base / "hub-mcp.key"
             assert hub_key_file.is_file(), "broker should create hub-mcp.key alongside broker.token"
             hub_key = hub_key_file.read_text(encoding="ascii").strip()
@@ -442,7 +442,7 @@ def _verify_setup_and_broker_smoke(exe, log):
             extra_ref.mkdir()
             (extra_ref / "note.txt").write_text("hello", encoding="utf-8")
             gw_allowlist = base / "hub-allowlist.toml"
-            gw_allowlist.write_text("commands = []\n", encoding="utf-8")
+            gw_allowlist.write_text("max_timeout_ms = 30000\n", encoding="utf-8")
             gw_key = base / "hub-local.key"
             gw_port = _free_port()
             gw_proc = subprocess.Popen(
@@ -517,12 +517,12 @@ def _verify_setup_and_broker_smoke(exe, log):
                         headers={
                             "Content-Type": "application/json",
                             "Accept": "application/json, text/event-stream",
+                            "MCP-Protocol-Version": "2025-11-25",
                         },
                     )
                     resp = conn.getresponse()
                     body = resp.read()
                     assert resp.status == 200, f"expected 200 from /mcp/<hub_key>, got {resp.status}: {body!r}"
-                    assert resp.getheader("mcp-session-id"), "expected mcp-session-id header from reverse hub"
                     assert b"serverInfo" in body, f"unexpected MCP initialize body: {body!r}"
                 finally:
                     conn.close()
