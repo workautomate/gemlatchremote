@@ -1004,6 +1004,40 @@ async fn main() {
                 }
             }
         },
+        Some(Commands::Chrome { action }) => match action {
+            ChromeAction::Profiles {
+                profile_dir,
+                format,
+            } => {
+                let json_output = matches!(format, DoctorCliFormat::Json);
+                if let Err(error) = setup_ui::run_chrome_profiles(profile_dir, json_output) {
+                    eprintln!("gemlatch chrome profiles: {error}");
+                    std::process::exit(1);
+                }
+            }
+            ChromeAction::Start {
+                cdp_port,
+                profile_dir,
+                profile,
+                pick,
+                no_prompt,
+                url,
+                chrome_path,
+            } => {
+                if let Err(error) = setup_ui::run_chrome_start(
+                    cdp_port,
+                    profile_dir,
+                    profile,
+                    pick,
+                    no_prompt,
+                    url,
+                    chrome_path,
+                ) {
+                    eprintln!("gemlatch chrome start: {error}");
+                    std::process::exit(1);
+                }
+            }
+        },
         Some(Commands::Task { action }) => {
             let code = match action {
                 TaskAction::ProbeCdp {

@@ -1,6 +1,7 @@
 pub mod broker;
 pub mod budgets;
 pub mod cdp;
+pub mod chrome_profile;
 pub mod clock;
 pub mod compact;
 pub mod delegate;

@@ -391,6 +391,32 @@ def _verify_setup_and_broker_smoke(exe, log, allowlist):
             setup_proc.kill()
             setup_proc.wait()
 
+        fake_chrome = base / "fake-chrome-profile"
+        (fake_chrome / "Default").mkdir(parents=True)
+        (fake_chrome / "Profile 1").mkdir(parents=True)
+        (fake_chrome / "Local State").write_text(
+            json.dumps({
+                "profile": {
+                    "last_used": "Profile 1",
+                    "info_cache": {
+                        "Default": {"name": "Personal", "user_name": "a@example.com"},
+                        "Profile 1": {"name": "Work", "user_name": "b@corp.example"},
+                    },
+                }
+            }),
+            encoding="utf-8",
+        )
+        prof_res = subprocess.run(
+            [str(exe), "chrome", "profiles", "--profile-dir", str(fake_chrome), "--format", "json"],
+            capture_output=True, text=True, check=False,
+        )
+        assert prof_res.returncode == 0, prof_res.stderr
+        prof_data = json.loads(prof_res.stdout)
+        assert prof_data["exists"] is True, prof_data
+        assert prof_data["last_used"] == "Profile 1", prof_data
+        assert [p["directory"] for p in prof_data["profiles"]] == ["Default", "Profile 1"], prof_data
+        log("chrome profiles --format json smoke -> 2 profiles detected (last_used=Profile 1)")
+
         broker_port = _free_port()
         token_file = base / "broker.token"
         state_dir = base / "broker-state"
