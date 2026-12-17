@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::broker::BrokerHealthResponse;
+use crate::broker::{BrokerHealthResponse, ConnectedAgentSummary};
 use crate::gemini_dom::PageProbe;
 
 use super::{
@@ -30,13 +30,25 @@ pub(super) fn build_doctor_report(
     cdp_res: Option<Result<CdpProbeResult, String>>,
     broker_res: Option<Result<BrokerHealthResponse, String>>,
 ) -> DoctorReport {
+    let effective_tunnel = tunnel_res
+        .filter(|t| t.active)
+        .or_else(|| reverse_hub_tunnel_probe(opts, broker_res.as_ref()));
     let gateway = gateway_check(opts.port, &health_res);
     let delegate = delegate_mode_check(
         opts.skip_cdp,
         gateway.status == Pass,
         health_res.as_ref().ok(),
     );
-    let mut checks = vec![gateway, tunnel_check(tunnel_res.as_ref()), delegate];
+    let mut checks = vec![
+        gateway,
+        tunnel_check(
+            effective_tunnel.as_ref(),
+            opts,
+            health_res.as_ref().ok(),
+            broker_res.as_ref(),
+        ),
+        delegate,
+    ];
     if let Ok(health) = &health_res {
         let pending = health.snapshot_recovery.as_ref().is_some_and(|v| {
             v.get("error").is_some()
@@ -73,7 +85,7 @@ pub(super) fn build_doctor_report(
         cdp_port: opts.cdp_port,
         skip_cdp: opts.skip_cdp,
         gateway: health_res.ok(),
-        tunnel: tunnel_res,
+        tunnel: effective_tunnel,
         cdp: cdp_res.and_then(Result::ok),
         broker: broker_res.and_then(Result::ok),
         checks,
@@ -132,23 +144,98 @@ fn gateway_check(port: u16, health: &Result<HealthResponse, String>) -> DoctorCh
     }
 }
 
-fn tunnel_check(tunnel: Option<&TunnelProbe>) -> DoctorCheck {
-    match tunnel.filter(|t| t.active) {
-        Some(t) => {
-            let provider = t.provider.as_deref().unwrap_or("unknown provider");
-            let detail = match &t.public_origin {
-                Some(origin) => format!("active ({provider}, {origin})"),
-                None => format!("active ({provider})"),
-            };
-            check("tunnel", Pass, detail, None)
-        }
-        None => check(
-            "tunnel",
-            Warn,
-            "no local public HTTPS tunnel detected",
-            Some("Gemini Web requires a public HTTPS tunnel (localhost is not accepted). Run .\\scripts\\start.ps1 (Windows) or start ngrok http 127.0.0.1:<port> / cloudflared tunnel --url http://127.0.0.1:<port>.".into()),
-        ),
+fn workspace_leaf_name(root: &str) -> Option<&str> {
+    root.rsplit(['/', '\\']).find(|seg| !seg.is_empty())
+}
+
+fn reverse_hub_tunnel_probe(
+    opts: &DoctorOptions,
+    broker: Option<&Result<BrokerHealthResponse, String>>,
+) -> Option<TunnelProbe> {
+    let broker_ok = broker.and_then(|res| res.as_ref().ok())?;
+    if broker_ok.connected_agents.is_empty() {
+        return None;
     }
+    Some(TunnelProbe {
+        active: true,
+        provider: Some("reverse_mcp_hub".into()),
+        public_origin: opts.broker_url.clone(),
+        source: Some("broker_health".into()),
+    })
+}
+
+fn tunnel_check(
+    tunnel: Option<&TunnelProbe>,
+    opts: &DoctorOptions,
+    health: Option<&HealthResponse>,
+    broker: Option<&Result<BrokerHealthResponse, String>>,
+) -> DoctorCheck {
+    if let Some(t) = tunnel.filter(|t| t.active) {
+        let provider = t.provider.as_deref().unwrap_or("unknown provider");
+        if provider == "reverse_mcp_hub" {
+            let agents: &[ConnectedAgentSummary] = broker
+                .and_then(|res| res.as_ref().ok())
+                .map_or(&[], |h| h.connected_agents.as_slice());
+            let matched_client = health
+                .and_then(|h| h.root.as_deref())
+                .and_then(workspace_leaf_name)
+                .and_then(|leaf| {
+                    agents.iter().find(|a| {
+                        a.workspace_hint
+                            .as_deref()
+                            .is_some_and(|w| w.eq_ignore_ascii_case(leaf))
+                    })
+                })
+                .map(|a| a.client_id.as_str());
+            let origin = t.public_origin.as_deref().unwrap_or("<remote broker>");
+            let detail = match matched_client {
+                Some(client_id) => format!(
+                    "active (reverse_mcp_hub via {origin}, client={client_id}, agents={})",
+                    agents.len()
+                ),
+                None => format!(
+                    "active (reverse_mcp_hub via {origin}, agents={})",
+                    agents.len()
+                ),
+            };
+            return check("tunnel", Pass, detail, None);
+        }
+        let detail = match &t.public_origin {
+            Some(origin) => format!("active ({provider}, {origin})"),
+            None => format!("active ({provider})"),
+        };
+        return check("tunnel", Pass, detail, None);
+    }
+
+    if opts.broker_url.is_some() {
+        return match broker {
+            Some(Ok(_)) => check(
+                "tunnel",
+                Warn,
+                "no local public HTTPS tunnel or reverse MCP hub agent detected",
+                Some(
+                    "Gemini Web requires either a Reverse MCP Hub connection (start gateway with --connect-broker / connect_broker = true) or a local public HTTPS tunnel (.\\scripts\\start.ps1, ngrok, or cloudflared)."
+                        .into(),
+                ),
+            ),
+            _ => check(
+                "tunnel",
+                Warn,
+                "no local public HTTPS tunnel detected (reverse MCP hub status unknown because remote broker was not reached)",
+                Some(
+                    "Fix the remote broker connection to verify Reverse MCP Hub (--connect-broker), or start a local public HTTPS tunnel (ngrok / cloudflared)."
+                        .into(),
+                ),
+            ),
+        };
+    }
+
+    check(
+        "tunnel",
+        Warn,
+        "no local public HTTPS tunnel detected",
+        Some("Gemini Web requires a public HTTPS tunnel (localhost is not accepted). Run .\\scripts\\start.ps1 (Windows) or start ngrok http 127.0.0.1:<port> / cloudflared tunnel --url http://127.0.0.1:<port>.".into()),
+    )
 }
 
 fn delegate_mode_check(
@@ -346,12 +433,13 @@ fn append_broker_checks(
                 "remote_broker",
                 Pass,
                 format!(
-                    "reachable at {url} (version={}, active={}/{}, queued={}, cooldowns={})",
+                    "reachable at {url} (version={}, active={}/{}, queued={}, cooldowns={}, agents={})",
                     h.version,
                     h.active_sessions.len(),
                     h.max_concurrency,
                     h.queue_depth,
-                    h.cooldowns.len()
+                    h.cooldowns.len(),
+                    h.connected_agents.len()
                 ),
                 None,
             ));
@@ -715,6 +803,15 @@ mod tests {
         assert!(report.ok);
         assert_eq!(named_check(&report, "remote_broker").status, Pass);
         assert_eq!(named_check(&report, "remote_cdp").status, Pass);
+        let tunnel_no_agent = named_check(&report, "tunnel");
+        assert_eq!(tunnel_no_agent.status, Warn);
+        assert!(
+            tunnel_no_agent
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains("--connect-broker")
+        );
 
         let report_err = build_doctor_report(
             &opts,
@@ -726,5 +823,70 @@ mod tests {
         assert!(!report_err.ok);
         assert_eq!(named_check(&report_err, "remote_broker").status, Fail);
         assert_eq!(named_check(&report_err, "remote_cdp").status, Skip);
+        let tunnel_broker_err = named_check(&report_err, "tunnel");
+        assert_eq!(tunnel_broker_err.status, Warn);
+        assert!(
+            tunnel_broker_err
+                .detail
+                .contains("remote broker was not reached")
+        );
+    }
+
+    #[test]
+    fn reverse_mcp_hub_satisfies_tunnel_check_without_local_tunnel() {
+        let mut opts = options(false);
+        opts.broker_url = Some("https://broker.example.org".into());
+        opts.broker_token = Some("dummy-token".into());
+
+        let broker_with_agent = BrokerHealthResponse {
+            ok: true,
+            version: "0.10.1".into(),
+            cdp_port: 9222,
+            cdp_reachable: true,
+            max_concurrency: 1,
+            active_sessions: Vec::new(),
+            queue_depth: 0,
+            cooldowns: std::collections::BTreeMap::new(),
+            log_level: None,
+            connected_agents: vec![ConnectedAgentSummary {
+                client_id: "dev-win".into(),
+                mention: Some("@Gembridge".into()),
+                workspace_hint: Some("repo".into()),
+                version: Some("0.10.1".into()),
+                connected_at_unix: 1_700_000_000,
+                inflight_requests: 0,
+            }],
+            cdp_ports: Vec::new(),
+            warm_tabs_ready: 0,
+        };
+        let report = build_doctor_report(
+            &opts,
+            healthy_gateway(true),
+            None,
+            None,
+            Some(Ok(broker_with_agent)),
+        );
+        assert!(report.ok);
+        assert!(report.next_steps.is_empty());
+        let tunnel = named_check(&report, "tunnel");
+        assert_eq!(tunnel.status, Pass);
+        assert!(tunnel.hint.is_none());
+        assert!(tunnel.detail.contains("reverse_mcp_hub"));
+        assert!(tunnel.detail.contains("https://broker.example.org"));
+        assert!(tunnel.detail.contains("client=dev-win"));
+        assert!(tunnel.detail.contains("agents=1"));
+        assert!(
+            named_check(&report, "remote_broker")
+                .detail
+                .contains("agents=1")
+        );
+        let json = serde_json::to_value(report).unwrap();
+        assert_eq!(json["tunnel"]["active"], true);
+        assert_eq!(json["tunnel"]["provider"], "reverse_mcp_hub");
+        assert_eq!(
+            json["tunnel"]["public_origin"],
+            "https://broker.example.org"
+        );
+        assert_eq!(json["tunnel"]["source"], "broker_health");
     }
 }
