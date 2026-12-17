@@ -702,17 +702,45 @@ async fn dispatch_hub_mcp(
         let guard = state.sessions.lock().await;
         guard.values().map(|s| s.client_id.clone()).collect()
     };
-    state
+    if explicit_client_id.is_none() && super::mcp_fallback::is_fallback_session(&headers) {
+        if super::mcp_fallback::is_tools_call_request(&method, &body) {
+            if state
+                .tunnel
+                .resolve_target(None, None, &active_clients)
+                .is_ok()
+            {
+                return Ok(super::mcp_fallback::expired_fallback_session_response());
+            }
+        } else if let Some(resp) =
+            super::mcp_fallback::try_handle_fallback(&method, &headers, &body, None)
+        {
+            return Ok(resp);
+        }
+    }
+    match state
         .tunnel
         .dispatch_http_request(
             explicit_client_id.as_deref(),
             &active_clients,
-            method,
+            method.clone(),
             query,
             &headers,
-            body,
+            body.clone(),
         )
         .await
+    {
+        Ok(resp) => Ok(resp),
+        Err((status, Json(err))) => {
+            if explicit_client_id.is_none()
+                && super::mcp_fallback::is_fallback_eligible_error(&err)
+                && let Some(resp) =
+                    super::mcp_fallback::try_handle_fallback(&method, &headers, &body, Some(&err))
+            {
+                return Ok(resp);
+            }
+            Err((status, Json(err)))
+        }
+    }
 }
 
 fn extract_client_ip(request: &Request) -> String {
@@ -2613,5 +2641,177 @@ mod tests {
         state.increment_port_load(9224);
         state.decrement_port_load(9223);
         assert_eq!(state.select_least_loaded_cdp_port(), 9223);
+    }
+
+    #[tokio::test]
+    async fn reverse_mcp_hub_serves_complete_handshake_when_zero_agents_connected() {
+        use axum::body::{Body, Bytes};
+        use crate::broker::{AgentTunnelConfig, run_agent_tunnel};
+        use tokio_util::sync::CancellationToken;
+
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let hub_key_file = dir.path().join("hub-mcp.key");
+        let config = BrokerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            allow_cidrs: Vec::new(),
+            cdp_port: 9222,
+            cdp_ports: Vec::new(),
+            warm_pool_size: 0,
+            token_file: token_file.clone(),
+            hub_mcp_key_file: hub_key_file.clone(),
+            state_dir: dir.path().to_path_buf(),
+            selectors_path: None,
+            max_concurrency: 1,
+            default_ttl_sec: 60,
+            notify_webhook: None,
+            novnc_url: None,
+        };
+        let (broker_addr, broker_srv) = spawn_broker(config).await;
+        let broker_token = std::fs::read_to_string(&token_file)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let hub_key = std::fs::read_to_string(&hub_key_file)
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        let http = reqwest::Client::new();
+        let mcp_url = format!("http://{broker_addr}/mcp/{hub_key}");
+
+        let init_resp = http
+            .post(&mcp_url)
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"gemini-web","version":"1.0"}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), StatusCode::OK);
+        let sid = init_resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap()
+            .to_owned();
+        assert!(sid.starts_with(super::super::mcp_fallback::HUB_FALLBACK_SESSION_PREFIX));
+        let init_json: serde_json::Value = init_resp.json().await.unwrap();
+        assert_eq!(init_json["result"]["serverInfo"]["name"], "gemrelay");
+
+        let notif_resp = http
+            .post(&mcp_url)
+            .header("content-type", "application/json")
+            .header("mcp-session-id", &sid)
+            .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(notif_resp.status(), StatusCode::ACCEPTED);
+
+        let list_resp = http
+            .post(&mcp_url)
+            .header("content-type", "application/json")
+            .header("mcp-session-id", &sid)
+            .body(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_json: serde_json::Value = list_resp.json().await.unwrap();
+        let tools = list_json["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 15);
+        assert!(tools.iter().any(|t| t["name"] == "workspace_snapshot"));
+        assert!(tools.iter().any(|t| t["name"] == "get_pending_task"));
+
+        let call_offline = http
+            .post(&mcp_url)
+            .header("content-type", "application/json")
+            .header("mcp-session-id", &sid)
+            .body(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace_snapshot","arguments":{}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(call_offline.status(), StatusCode::OK);
+        let call_json: serde_json::Value = call_offline.json().await.unwrap();
+        assert_eq!(call_json["result"]["isError"], true);
+
+        let mcp_app = Router::new().route(
+            "/mcp/{secret_key}",
+            post(|body: Bytes| async move {
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/json")
+                    .header("mcp-session-id", "sess-live-1")
+                    .body(Body::from(format!(
+                        r#"{{"live":true,"len":{}}}"#,
+                        body.len()
+                    )))
+                    .unwrap()
+            }),
+        );
+        let mcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mcp_port = mcp_listener.local_addr().unwrap().port();
+        let mcp_srv = tokio::spawn(async move {
+            axum::serve(mcp_listener, mcp_app).await.unwrap();
+        });
+
+        let shutdown = CancellationToken::new();
+        let tunnel_cfg = AgentTunnelConfig {
+            broker_url: format!("http://{broker_addr}"),
+            broker_fallback_url: None,
+            broker_token: broker_token.clone(),
+            client_id: "pc-late-join".to_owned(),
+            mention: None,
+            workspace_hint: Some("demo".to_owned()),
+            local_mcp_port: mcp_port,
+            local_mcp_key: "local_test_key".to_owned(),
+            max_inflight: 8,
+        };
+        let tunnel_task = tokio::spawn(run_agent_tunnel(tunnel_cfg, shutdown.clone()));
+        let client = BrokerClient::new(&format!("http://{broker_addr}"), &broker_token).unwrap();
+        let mut connected = false;
+        for _ in 0..40 {
+            if let Ok(h) = client.health(Duration::from_secs(2)).await
+                && h.connected_agents
+                    .iter()
+                    .any(|a| a.client_id == "pc-late-join")
+            {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(connected, "workstation failed to connect");
+
+        let stale_call = http
+            .post(&mcp_url)
+            .header("content-type", "application/json")
+            .header("mcp-session-id", &sid)
+            .body(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workspace_snapshot","arguments":{}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_call.status(), StatusCode::NOT_FOUND);
+
+        let live_init = http
+            .post(&mcp_url)
+            .header("content-type", "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":5,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live_init.status(), StatusCode::OK);
+        assert_eq!(
+            live_init
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("sess-live-1")
+        );
+
+        shutdown.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(3), tunnel_task).await;
+        mcp_srv.abort();
+        broker_srv.abort();
     }
 }
