@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::broker::BrokerHealthResponse;
+use crate::broker::{BrokerHealthResponse, ConnectedAgentSummary};
 use crate::gemini_dom::PageProbe;
 
 use super::{
@@ -173,7 +173,7 @@ fn tunnel_check(
     if let Some(t) = tunnel.filter(|t| t.active) {
         let provider = t.provider.as_deref().unwrap_or("unknown provider");
         if provider == "reverse_mcp_hub" {
-            let agents = broker
+            let agents: &[ConnectedAgentSummary] = broker
                 .and_then(|res| res.as_ref().ok())
                 .map_or(&[], |h| h.connected_agents.as_slice());
             let matched_client = health
@@ -834,8 +834,6 @@ mod tests {
 
     #[test]
     fn reverse_mcp_hub_satisfies_tunnel_check_without_local_tunnel() {
-        use crate::broker::ConnectedAgentSummary;
-
         let mut opts = options(false);
         opts.broker_url = Some("https://broker.example.org".into());
         opts.broker_token = Some("dummy-token".into());
