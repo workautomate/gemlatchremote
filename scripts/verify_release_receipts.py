@@ -20,7 +20,7 @@ for receipt_path in directory.glob("*.verified.json"):
     if Path(archive_name).name != archive_name:
         raise SystemExit("Unsafe archive path in receipt")
     extension = "zip" if receipt["platform"].startswith("windows") else "tar.gz"
-    if archive_name != f"gemlatch-{expected_tag}-{receipt['platform']}.{extension}":
+    if archive_name != f"gemrelay-{expected_tag}-{receipt['platform']}.{extension}":
         raise SystemExit("Archive name does not match receipt platform and tag")
     with (directory / archive_name).open("rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()

@@ -237,7 +237,7 @@ impl RuntimeState {
                 return Err(io::Error::other("invalid isolation lease roots"));
             }
             if let Some(isolation) = &lease.isolation
-                && (isolation.branch != format!("gemlatch/{}", lease.task_id)
+                && (isolation.branch != format!("gemrelay/{}", lease.task_id)
                     || !isolation.worktree_path.is_absolute()
                     || !isolation.repo_root.is_absolute()
                     || isolation.worktree_path.file_name().and_then(|p| p.to_str())
@@ -599,9 +599,9 @@ mod tests {
     #[test]
     fn accepts_existing_directory_with_different_input_case() {
         let temp = tempdir().unwrap();
-        let actual = temp.path().join("GemLatch");
+        let actual = temp.path().join("GemRelay");
         fs::create_dir(&actual).unwrap();
-        let requested = temp.path().join("gemlatch");
+        let requested = temp.path().join("gemrelay");
         assert_eq!(
             make_directory(&requested).unwrap(),
             fs::canonicalize(actual).unwrap()
@@ -661,7 +661,7 @@ impl WorkspaceLock {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let directory = std::env::temp_dir().join("gemlatch-workspace-locks");
+        let directory = std::env::temp_dir().join("gemrelay-workspace-locks");
         make_directory(&directory)?;
         let file = fs::OpenOptions::new()
             .read(true)

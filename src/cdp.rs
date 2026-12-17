@@ -63,12 +63,12 @@ pub struct CdpTarget {
 }
 
 pub async fn list_targets(cdp_port: u16, timeout: Duration) -> Result<Vec<CdpTarget>, CdpError> {
-    crate::log_debug!(target: "gemlatch::cdp", "GET 127.0.0.1:{cdp_port}/json/list");
+    crate::log_debug!(target: "gemrelay::cdp", "GET 127.0.0.1:{cdp_port}/json/list");
     Ok(get_json(cdp_port, "/json/list", timeout).await?)
 }
 
 pub async fn open_tab(cdp_port: u16, url: &str, timeout: Duration) -> Result<CdpTarget, CdpError> {
-    crate::log_debug!(target: "gemlatch::cdp", "open_tab on 127.0.0.1:{cdp_port} url={url}");
+    crate::log_debug!(target: "gemrelay::cdp", "open_tab on 127.0.0.1:{cdp_port} url={url}");
     let path = format!("/json/new?{url}");
     match put_json(cdp_port, &path, timeout).await {
         Ok(target) => Ok(target),
@@ -194,7 +194,7 @@ pub struct CdpClient {
 impl CdpClient {
     pub async fn connect(ws_url: &str, connect_timeout: Duration) -> Result<Self, CdpError> {
         validate_loopback_ws(ws_url)?;
-        crate::log_debug!(target: "gemlatch::cdp", "connecting WebSocket {ws_url}");
+        crate::log_debug!(target: "gemrelay::cdp", "connecting WebSocket {ws_url}");
         let (ws_stream, _) = tokio::time::timeout(
             connect_timeout,
             tokio_tungstenite::connect_async_with_config(
@@ -364,7 +364,7 @@ impl CdpClient {
         })?;
         let payload = String::from_utf8(payload).expect("JSON encoding always produces UTF-8");
         let started = std::time::Instant::now();
-        crate::log_trace!(target: "gemlatch::cdp", "-> #{id} {method}");
+        crate::log_trace!(target: "gemrelay::cdp", "-> #{id} {method}");
         self.tx
             .try_send((id, payload))
             .map_err(|error| match error {
@@ -377,7 +377,7 @@ impl CdpClient {
         match tokio::time::timeout(timeout, resp_rx).await {
             Ok(Ok(Ok(val))) => {
                 crate::log_trace!(
-                    target: "gemlatch::cdp",
+                    target: "gemrelay::cdp",
                     "<- #{id} {method} ok ({}ms)",
                     started.elapsed().as_millis()
                 );
@@ -385,19 +385,19 @@ impl CdpClient {
             }
             Ok(Ok(Err(err))) => {
                 crate::log_debug!(
-                    target: "gemlatch::cdp",
+                    target: "gemrelay::cdp",
                     "<- #{id} {method} err ({}ms): {err}",
                     started.elapsed().as_millis()
                 );
                 Err(err)
             }
             Ok(Err(_)) => {
-                crate::log_debug!(target: "gemlatch::cdp", "<- #{id} {method} connection closed");
+                crate::log_debug!(target: "gemrelay::cdp", "<- #{id} {method} connection closed");
                 Err(CdpError::Closed)
             }
             Err(_) => {
                 crate::log_warn!(
-                    target: "gemlatch::cdp",
+                    target: "gemrelay::cdp",
                     "<- #{id} {method} timed out after {}ms",
                     timeout.as_millis()
                 );

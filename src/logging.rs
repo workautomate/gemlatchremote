@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn rotating_file_rolls_over_when_exceeding_max_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let log_path = dir.path().join("gemlatch.log");
+        let log_path = dir.path().join("gemrelay.log");
         let mut sink = RotatingFile::open(log_path.clone(), MIN_ROTATE_BYTES, 3).unwrap();
         let line = "x".repeat(4096);
         for _ in 0..25 {

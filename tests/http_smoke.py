@@ -86,7 +86,7 @@ def _rpc_port(port, key, method, params=None):
 
 
 def _verify_dual_mode(exe, log, allowlist):
-    with tempfile.TemporaryDirectory(prefix="gemlatch-dualmode-") as directory:
+    with tempfile.TemporaryDirectory(prefix="gemrelay-dualmode-") as directory:
         _verify_modes(exe, log, allowlist, Path(directory))
     assert not Path(directory).exists(), "dual-mode temporary directory leaked"
     log("dual-mode services stopped and temporary directory removed")
@@ -161,7 +161,7 @@ def main():
     args.allowlist = (args.allowlist or _repo_allowlist(args.exe)).resolve()
     with contextlib.ExitStack() as stack:
         if args.isolated:
-            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="gemlatch-smoke-"))
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="gemrelay-smoke-"))
             args.root = Path(directory) / "workspace"
             (args.root / "src").mkdir(parents=True)
             (args.root / "Cargo.toml").write_text('[package]\nname = "smoke"\nversion = "0.0.0"\nedition = "2024"\n', encoding="utf-8")
@@ -358,7 +358,7 @@ def _run(args):
 
 
 def _verify_setup_and_broker_smoke(exe, log, allowlist):
-    with tempfile.TemporaryDirectory(prefix="gemlatch-setup-broker-smoke-") as directory:
+    with tempfile.TemporaryDirectory(prefix="gemrelay-setup-broker-smoke-") as directory:
         base = Path(directory)
         setup_port = _free_port()
         setup_proc = subprocess.Popen(

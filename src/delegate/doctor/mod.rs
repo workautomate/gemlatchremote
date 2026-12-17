@@ -249,7 +249,7 @@ pub async fn run_doctor(opts: DoctorOptions) -> i32 {
             let url = opts.broker_url.as_deref()?;
             let Some(token) = opts.broker_token.as_deref() else {
                 return Some(Err(
-                    "missing --broker-token (or GEMLATCH_BROKER_TOKEN / --broker-token-file)"
+                    "missing --broker-token (or GEMRELAY_BROKER_TOKEN / --broker-token-file)"
                         .into(),
                 ));
             };
@@ -314,7 +314,7 @@ fn print_text_report(report: &DoctorReport) {
             .filter(|c| c.status == DoctorCheckStatus::Fail)
             .count();
         println!(
-            "Summary: {failures} check(s) failed; resolve the Hint(s) above and re-run `gemlatch doctor`."
+            "Summary: {failures} check(s) failed; resolve the Hint(s) above and re-run `gemrelay doctor`."
         );
     }
 }

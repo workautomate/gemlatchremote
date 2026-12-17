@@ -96,7 +96,7 @@ pub async fn prepare(root: &Path, id: &str, request: &ManagedTaskRequest) -> io:
     lease.isolation = Some(Isolation {
         repo_root,
         worktree_path,
-        branch: format!("gemlatch/{id}"),
+        branch: format!("gemrelay/{id}"),
         base,
         export_patch_only: request.export_patch_only,
         cargo_target_dir,
@@ -105,13 +105,13 @@ pub async fn prepare(root: &Path, id: &str, request: &ManagedTaskRequest) -> io:
 }
 
 fn cache_dir() -> io::Result<PathBuf> {
-    if let Some(path) = env::var_os("GEMLATCH_WORKTREE_CACHE") {
+    if let Some(path) = env::var_os("GEMRELAY_WORKTREE_CACHE") {
         let path = PathBuf::from(path);
         if path.is_absolute() {
             return Ok(path);
         }
         return Err(io::Error::other(
-            "GEMLATCH_WORKTREE_CACHE must be an absolute path",
+            "GEMRELAY_WORKTREE_CACHE must be an absolute path",
         ));
     }
     let base = if cfg!(windows) {
@@ -127,7 +127,7 @@ fn cache_dir() -> io::Result<PathBuf> {
     let base = base
         .filter(|base| base.is_absolute())
         .ok_or_else(|| io::Error::other("could not resolve the local worktree cache"))?;
-    Ok(base.join("gemlatch").join("worktrees"))
+    Ok(base.join("gemrelay").join("worktrees"))
 }
 
 fn isolation_git(root: &Path, runtime: &RuntimeState) -> Command {
@@ -138,9 +138,9 @@ fn isolation_git(root: &Path, runtime: &RuntimeState) -> Command {
         "-c",
         "commit.gpgsign=false",
         "-c",
-        "user.name=GemLatch",
+        "user.name=GemRelay",
         "-c",
-        "user.email=gemlatch@local",
+        "user.email=gemrelay@local",
         "-c",
         "core.fsmonitor=false",
         "-c",
@@ -378,7 +378,7 @@ async fn collect_preserved(
                 "-p",
                 &isolation.base,
                 "-m",
-                &format!("GemLatch task {}", lease.task_id),
+                &format!("GemRelay task {}", lease.task_id),
             ]),
             "create complete scoped delivery commit",
         )
@@ -387,7 +387,7 @@ async fn collect_preserved(
         checked(
             isolation_git(&isolation.worktree_path, runtime).args([
                 "update-ref",
-                &format!("refs/gemlatch/deliveries/{}", lease.task_id),
+                &format!("refs/gemrelay/deliveries/{}", lease.task_id),
                 &commit,
             ]),
             "retain delivery commit",

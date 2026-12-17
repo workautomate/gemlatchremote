@@ -5,9 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use gemlatch::cdp::{CdpClient, CdpError, validate_loopback_ws};
-use gemlatch::gemini_dom::{DomError, DomSelectors, attach_files};
-use gemlatch::local_http::validate_loopback_host;
+use gemrelay::cdp::{CdpClient, CdpError, validate_loopback_ws};
+use gemrelay::gemini_dom::{DomError, DomSelectors, attach_files};
+use gemrelay::local_http::validate_loopback_host;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -412,7 +412,7 @@ async fn cdp_pending_budget_releases_after_cancellation() {
             .unwrap(),
     );
     let mut calls = Vec::new();
-    for _ in 0..gemlatch::budgets::CDP_PENDING {
+    for _ in 0..gemrelay::budgets::CDP_PENDING {
         let client = client.clone();
         calls.push(tokio::spawn(async move {
             client

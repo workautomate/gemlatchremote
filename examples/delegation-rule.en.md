@@ -1,21 +1,21 @@
 ---
 trigger: always_on
-description: "Quota-first orchestration rule: reserve the host agent for planning, task specs, and lightweight acceptance while delegating heavy reading, multi-file edits, and build/test loops to Gemini Web via GemLatch."
+description: "Quota-first orchestration rule: reserve the host agent for planning, task specs, and lightweight acceptance while delegating heavy reading, multi-file edits, and build/test loops to Gemini Web via GemRelay."
 ---
-# GemLatch Token-Saving 5-Rule Delegation Template
+# GemRelay Token-Saving 5-Rule Delegation Template
 
-> **One-command install (recommended)**: Run from your GemLatch root directory:
+> **One-command install (recommended)**: Run from your GemRelay root directory:
 > ```bash
-> gemlatch install-rule --agent antigravity --mention <YourAppName>
+> gemrelay install-rule --agent antigravity --mention <YourAppName>
 > ```
-> Also supports `--agent claude` and `--agent cursor`, automatically writing to the target rule location with the resolved `<GEMLATCH_DIR>` absolute path and app name.
+> Also supports `--agent claude` and `--agent cursor`, automatically writing to the target rule location with the resolved `<GEMRELAY_DIR>` absolute path and app name.
 >
 > **Manual install**:
-> - **Antigravity**: When copying to `~/.gemini/config/rules/gemlatch-delegation.md`, **keep the top YAML frontmatter** (otherwise it is silently ignored); or place directly into `~/.gemini/config/GEMINI.md` without frontmatter.
+> - **Antigravity**: When copying to `~/.gemini/config/rules/gemrelay-delegation.md`, **keep the top YAML frontmatter** (otherwise it is silently ignored); or place directly into `~/.gemini/config/GEMINI.md` without frontmatter.
 > - **Claude Code**: Strip the top YAML frontmatter when pasting into `~/.claude/CLAUDE.md` or project `CLAUDE.md`.
-> - **Cursor**: Save as `.cursor/rules/gemlatch-delegation.mdc` and adjust the frontmatter to Cursor's format (e.g. `alwaysApply: true`).
+> - **Cursor**: Save as `.cursor/rules/gemrelay-delegation.mdc` and adjust the frontmatter to Cursor's format (e.g. `alwaysApply: true`).
 >
-> **Global rule path warning**: When used as a global rule across projects, **you must replace `<GEMLATCH_DIR>` with the actual absolute path** to your GemLatch folder; otherwise switching to another repository will fail to locate the script. Adjust `-Mention` / `--mention` and `-UiMode` / `-WebModel` gates as needed.
+> **Global rule path warning**: When used as a global rule across projects, **you must replace `<GEMRELAY_DIR>` with the actual absolute path** to your GemRelay folder; otherwise switching to another repository will fail to locate the script. Adjust `-Mention` / `--mention` and `-UiMode` / `-WebModel` gates as needed.
 
 ## 1. Turn Threshold (Direct Execution vs. Delegation)
 
@@ -28,7 +28,7 @@ description: "Quota-first orchestration rule: reserve the host agent for plannin
 ## 2. Two-Phase Funnel (Zero-Popup Recon -> Targeted Build + Server Acceptance Gate)
 
 1. **Phase 1 (Read-Only Recon)**: Pass `-Template recon` (`--template recon`) so Gemini Web uses only `workspace_snapshot` / `code_outline` / `code_search` / `batch_read` to map exact paths, line numbers, and edge cases with zero Allow popups.
-2. **Phase 2 (Targeted Implementation)**: Pass `-Template build` (or `test`) with `-Acceptance` server-side acceptance commands. Instruct Gemini Web to batch edits into minimal `safe_patch` calls to minimize Allow/Deny prompts; if local acceptance fails, GemLatch automatically bounces the error back to Gemini Web until it passes or exhausts retries.
+2. **Phase 2 (Targeted Implementation)**: Pass `-Template build` (or `test`) with `-Acceptance` server-side acceptance commands. Instruct Gemini Web to batch edits into minimal `safe_patch` calls to minimize Allow/Deny prompts; if local acceptance fails, GemRelay automatically bounces the error back to Gemini Web until it passes or exhausts retries.
 
 ## 3. Single-Turn Write + Dispatch (No Split Turns, No Polling)
 
@@ -36,34 +36,34 @@ Combine writing the UTF-8 task file and running the dispatch script into **one s
 
 ```powershell
 # Windows (PowerShell): write task file and dispatch via absolute path in one command
-$taskFile = Join-Path (Get-Location).Path '.gemlatch\task.md'
+$taskFile = Join-Path (Get-Location).Path '.gemrelay\task.md'
 New-Item -ItemType Directory -Path (Split-Path $taskFile) -Force | Out-Null
 [IO.File]::WriteAllText($taskFile, @'
 # Task Goal
 ...
 '@, [Text.UTF8Encoding]::new($false))
-& "<GEMLATCH_DIR>\examples\dispatch-delegate.ps1" -TaskFile $taskFile -TargetDir (Get-Location).Path -Mode new -Template recon -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
+& "<GEMRELAY_DIR>\examples\dispatch-delegate.ps1" -TaskFile $taskFile -TargetDir (Get-Location).Path -Mode new -Template recon -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
 
 # Build + acceptance gate + cross-review + fallback models (adjust -WebModel to models available in your account, or omit to not enforce)
-& "<GEMLATCH_DIR>\examples\dispatch-delegate.ps1" -TaskFile .gemlatch\build.md -TargetDir (Get-Location).Path -Mode new -Template build -Acceptance "preset:cargo_check","cargo test --locked" -CrossReview -FailOnReviewBlocker -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
+& "<GEMRELAY_DIR>\examples\dispatch-delegate.ps1" -TaskFile .gemrelay\build.md -TargetDir (Get-Location).Path -Mode new -Template build -Acceptance "preset:cargo_check","cargo test --locked" -CrossReview -FailOnReviewBlocker -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
 
 # Sequential batch queue (wakes orchestrator only once when all finish)
-& "<GEMLATCH_DIR>\examples\dispatch-delegate.ps1" -BatchFile .gemlatch\batch.json -StopOnError -Mention <YourAppName> -WebModel "Pro,Thinking"
+& "<GEMRELAY_DIR>\examples\dispatch-delegate.ps1" -BatchFile .gemrelay\batch.json -StopOnError -Mention <YourAppName> -WebModel "Pro,Thinking"
 ```
 
 ```bash
 # macOS / Linux (Bash): heredoc write + dispatch in one command
-mkdir -p .gemlatch
-cat <<'EOF' > .gemlatch/task.md
+mkdir -p .gemrelay
+cat <<'EOF' > .gemrelay/task.md
 # Task Goal
 ...
 EOF
-"<GEMLATCH_DIR>/examples/dispatch-delegate.sh" --task-file .gemlatch/task.md --target-dir "$(pwd)" --mode new --template build --acceptance "preset:cargo_check" --cross-review --fail-on-review-blocker --mention <YourAppName> --auto-switch-workspace --ui-mode task --web-model "Pro,Thinking"
+"<GEMRELAY_DIR>/examples/dispatch-delegate.sh" --task-file .gemrelay/task.md --target-dir "$(pwd)" --mode new --template build --acceptance "preset:cargo_check" --cross-review --fail-on-review-blocker --mention <YourAppName> --auto-switch-workspace --ui-mode task --web-model "Pro,Thinking"
 ```
 
 - Pass `-Mode continue` / `--mode continue` on rework rounds to reuse the active chat tab without `@`-mentioning again.
 - Cross-project dispatch: `-AutoSwitchWorkspace` / `--auto-switch-workspace` forwards `--workspace` to hot-switch the idle gateway, or start the gateway with explicit `--unrestricted-fs`; never bypass checks silently.
-- Use `-Isolate` / `--isolate` for a separate worktree. For background dispatch, pass `-Detach` / `--detach` and wait with `gemlatch wait <task_id>`.
+- Use `-Isolate` / `--isolate` for a separate worktree. For background dispatch, pass `-Detach` / `--detach` and wait with `gemrelay wait <task_id>`.
 
 ## 4. Layered Verification & 2-Round Circuit Breaker
 

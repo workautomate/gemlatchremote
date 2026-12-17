@@ -1,6 +1,6 @@
-# GemLatch `delegate` 使用指南
+# GemRelay `delegate` 使用指南
 
-GemLatch 提供 **本地任务总线 + 纯 Rust CDP 闭环委派 + 服务端验收门 + 交叉审查 + 批量队列**，让 Antigravity（或任何本地 CLI/IDE Agent）仅负责规划、验收与交付，把高 Token 的读码、改码与编译修错闭环交给已登录的 Gemini Web Custom MCP App 执行。
+GemRelay 提供 **本地任务总线 + 纯 Rust CDP 闭环委派 + 服务端验收门 + 交叉审查 + 批量队列**，让 Antigravity（或任何本地 CLI/IDE Agent）仅负责规划、验收与交付，把高 Token 的读码、改码与编译修错闭环交给已登录的 Gemini Web Custom MCP App 执行。
 
 ## 1. 启动前提
 
@@ -8,8 +8,8 @@ GemLatch 提供 **本地任务总线 + 纯 Rust CDP 闭环委派 + 服务端验�
 
 ```powershell
 # 跨平台内置命令（推荐，支持扫描并交互选择独立 --user-data-dir 内的多个已登录 Profile）：
-gemlatch chrome profiles
-gemlatch chrome start --pick
+gemrelay chrome profiles
+gemrelay chrome start --pick
 
 # Windows 一键脚本（自动探测 9222 端口、定位 chrome.exe 并创建独立 profile；支持 -ListProfiles / -PickProfile / -ProfileName）
 .\scripts\start-chrome.ps1 -PickProfile -WaitForLogin
@@ -21,7 +21,7 @@ $chrome = @(
   "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $chrome) { throw "chrome.exe not found in standard paths; specify its full path manually." }
-& $chrome --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\gemlatch-chrome-profile"
+& $chrome --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\gemrelay-chrome-profile"
 ```
 
 ```bash
@@ -29,14 +29,14 @@ if (-not $chrome) { throw "chrome.exe not found in standard paths; specify its f
 ./scripts/start-chrome.sh --pick
 
 # macOS 手动启动
-open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chrome-profile"
+open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/.gemrelay-chrome-profile"
 # Linux 手动启动
-google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chrome-profile"
+google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemrelay-chrome-profile"
 ```
 
-> **远程 Chrome 宿主机与 Reverse MCP Hub**：若开发机本身不安装 Chrome，可将 Chrome 与 `gemlatch broker` 部署到独立宿主机，开发机通过 `--connect-broker` 反向长连接接入，无需在开发机架设公网隧道。完整步骤参见 [远程 Chrome Broker 部署与使用指南](remote-broker-guide.md)。
+> **远程 Chrome 宿主机与 Reverse MCP Hub**：若开发机本身不安装 Chrome，可将 Chrome 与 `gemrelay broker` 部署到独立宿主机，开发机通过 `--connect-broker` 反向长连接接入，无需在开发机架设公网隧道。完整步骤参见 [远程 Chrome Broker 部署与使用指南](remote-broker-guide.md)。
 
-> **Chrome 136+ 与安全提示**：自 Chrome 136 起，默认用户配置目录会静默忽略 `--remote-debugging-port`，因此必须配合独立 `--user-data-dir=<path>`，首次需在该独立 profile 中登录一次 Gemini。`--remote-debugging-port=9222` 默认仅绑定本机回环 `127.0.0.1`。GemLatch 的 CDP 客户端严格拒绝任何非 `127.0.0.1`/`localhost` 地址，绝不外发公网请求，也不会绕过 Google 登录、人机校验或 Allow/Deny 确认卡片。
+> **Chrome 136+ 与安全提示**：自 Chrome 136 起，默认用户配置目录会静默忽略 `--remote-debugging-port`，因此必须配合独立 `--user-data-dir=<path>`，首次需在该独立 profile 中登录一次 Gemini。`--remote-debugging-port=9222` 默认仅绑定本机回环 `127.0.0.1`。GemRelay 的 CDP 客户端严格拒绝任何非 `127.0.0.1`/`localhost` 地址，绝不外发公网请求，也不会绕过 Google 登录、人机校验或 Allow/Deny 确认卡片。
 
 ### 1.2 开启 `--enable-delegate` 启动网关
 
@@ -45,25 +45,25 @@ google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chro
 .\scripts\start.ps1 -Workspace "D:\path\to\your\project" -EnableDelegate
 
 # 或手动启动
-gemlatch --root D:\path\to\your\project --allowlist .\allowlist.toml --key-file .\secret.key --enable-delegate
+gemrelay --root D:\path\to\your\project --allowlist .\allowlist.toml --key-file .\secret.key --enable-delegate
 ```
 
 默认不加 `--enable-delegate` 时仍保持 **8 工具（安全模式）/ 9 工具（`--enable-shell-exec`）**；开启后增加 `get_pending_task`（纯只读）与 `report_task_done`（变为 10 / 11 工具）。也可在 `allowlist.toml` 中设置 `enable_delegate = true`。
 
 > **重要提示**：**首次从模式一（8 工具）切到模式二（10 工具）时，务必回 Gemini 网页端 Developer Mode 刷新 / 重新保存一次 MCP App，确认工具数变为 10 个后再派单**（Gemini 网页端会缓存旧工具列表）。
 
-### 1.3 `gemlatch install-rule` 一键安装主 Agent 全局规则
+### 1.3 `gemrelay install-rule` 一键安装主 Agent 全局规则
 
-无需手动复制模板并替换绝对路径，直接运行 `gemlatch install-rule` 即可把委派规则写入对应宿主 Agent 的规则位置（自动填入当前 `gemlatch` 所在目录绝对路径与 `--mention` 名称）：
+无需手动复制模板并替换绝对路径，直接运行 `gemrelay install-rule` 即可把委派规则写入对应宿主 Agent 的规则位置（自动填入当前 `gemrelay` 所在目录绝对路径与 `--mention` 名称）：
 
 ```bash
-gemlatch install-rule --agent antigravity --mention <YourAppName>
+gemrelay install-rule --agent antigravity --mention <YourAppName>
 ```
 
 | 参数 | 说明 |
 |---|---|
 | `--agent antigravity\|claude\|cursor` | 目标宿主 Agent（必填） |
-| `--mention <name>` | Gemini Web 中绑定的 Custom MCP App 名称（默认 `gemlatch`） |
+| `--mention <name>` | Gemini Web 中绑定的 Custom MCP App 名称（默认 `gemrelay`） |
 | `--lang zh\|en` | 规则语言（默认 `zh`） |
 | `--scope global\|project` | 写入全局配置或当前项目配置（Antigravity / Claude 默认 `global`，Cursor 默认 `project` 且不支持 `global`，除非显式指定 `--output`） |
 | `--ui-mode <mode>` | 可选，预设默认 `-UiMode` / `--ui-mode` 门禁（如 `task`） |
@@ -71,66 +71,66 @@ gemlatch install-rule --agent antigravity --mention <YourAppName>
 | `--dry-run` | 仅预览写入路径与内容，不实际落盘 |
 
 各 Agent 默认写入路径：
-- **Antigravity**：`~/.gemini/config/rules/gemlatch-delegation.md`（保留 `trigger: always_on` frontmatter）。
+- **Antigravity**：`~/.gemini/config/rules/gemrelay-delegation.md`（保留 `trigger: always_on` frontmatter）。
 - **Claude Code**：global 为 `~/.claude/CLAUDE.md`，project 为当前目录 `CLAUDE.md`（使用幂等标记块更新，不破坏已有内容）。
-- **Cursor**：当前项目 `.cursor/rules/gemlatch-delegation.mdc`（Cursor `.mdc` frontmatter 格式）。
+- **Cursor**：当前项目 `.cursor/rules/gemrelay-delegation.mdc`（Cursor `.mdc` frontmatter 格式）。
 
 ## 2. 诊断与常用命令
 
 ```powershell
 # 0. 一键全链路体检（网关 + delegate 模式 + Chrome CDP + Gemini 登录与输入框）
-gemlatch doctor --port 3006 --cdp-port 9222
-gemlatch doctor --port 3006 --skip-cdp   # 仅检查模式一本地网关
+gemrelay doctor --port 3006 --cdp-port 9222
+gemrelay doctor --port 3006 --skip-cdp   # 仅检查模式一本地网关
 
 # 1. 体检 Chrome CDP 连接、Gemini 标签页、登录态与 DOM 选择器
-gemlatch task probe-cdp --cdp-port 9222
+gemrelay task probe-cdp --cdp-port 9222
 
 # 2. 发起新对话委派（阻塞直到完工，等待期间上层 Agent 0 Token）
-gemlatch delegate --task-file .gemlatch/task.md --mention gemlatch --new-chat --format json
+gemrelay delegate --task-file .gemrelay/task.md --mention gemrelay --new-chat --format json
 
 # 3. 验收不通过时复用同一会话打回返工（跳过 @ 唤醒）
-gemlatch delegate --task-file .gemlatch/review.md --continue --format json
+gemrelay delegate --task-file .gemrelay/review.md --continue --format json
 
 # 4. 查看当前任务状态与 MCP 心跳 / 取消卡死任务
-gemlatch task status --port 3006
-gemlatch task cancel --port 3006 <task_id> --abort-inflight
+gemrelay task status --port 3006
+gemrelay task cancel --port 3006 <task_id> --abort-inflight
 
 # 5. 查看或热切网关工作区（仅本机回环可用，且要求无活跃任务/飞行中写入）
-gemlatch workspace get --port 3006
-gemlatch workspace set D:\path\to\another\project --port 3006
+gemrelay workspace get --port 3006
+gemrelay workspace set D:\path\to\another\project --port 3006
 
 # 6. 派单时自动热切工作区（无需重启网关）
-gemlatch delegate --task-file .gemlatch/task.md --workspace D:\path\to\another\project --mention gemlatch --new-chat --format json
+gemrelay delegate --task-file .gemrelay/task.md --workspace D:\path\to\another\project --mention gemrelay --new-chat --format json
 
 # 7. 任务模板 + 服务端验收门 + 第二会话交叉审查 + 候选模型回退
-gemlatch delegate --task-file .gemlatch/build.md --template build --acceptance "preset:cargo_check" --acceptance "cargo test --locked" --cross-review --fail-on-review-blocker --web-model "Pro,Thinking" --format json
+gemrelay delegate --task-file .gemrelay/build.md --template build --acceptance "preset:cargo_check" --acceptance "cargo test --locked" --cross-review --fail-on-review-blocker --web-model "Pro,Thinking" --format json
 
 # 8. 顺序执行批量任务队列（全部完成后只唤醒一次）
-gemlatch delegate-batch --batch-file .gemlatch/batch.json --stop-on-error --web-model "Pro,Thinking" --format json
+gemrelay delegate-batch --batch-file .gemrelay/batch.json --stop-on-error --web-model "Pro,Thinking" --format json
 
 # 9. Task 模式会自动按任务复杂度选择 Hydrogen 或 Neon；也可手动指定档位
-gemlatch delegate --task-file .gemlatch/task.md --ui-mode task --new-chat --format json
-gemlatch delegate --task-file .gemlatch/task.md --task-reasoning deep --new-chat --format json
+gemrelay delegate --task-file .gemrelay/task.md --ui-mode task --new-chat --format json
+gemrelay delegate --task-file .gemrelay/task.md --task-reasoning deep --new-chat --format json
 ```
 
-#### `gemlatch doctor` 输出样例
+#### `gemrelay doctor` 输出样例
 
-当 Chrome 136+ 未以独立 `--user-data-dir` 开启 CDP `9222` 端口时，运行 `gemlatch doctor` 会定位到 `cdp_connection` 失败并给出可直接复制的启动 `Hint`：
+当 Chrome 136+ 未以独立 `--user-data-dir` 开启 CDP `9222` 端口时，运行 `gemrelay doctor` 会定位到 `cdp_connection` 失败并给出可直接复制的启动 `Hint`：
 
 ```text
 [PASS] gateway: reachable on 127.0.0.1:3006 (version=0.8.2, tools=14, fs_mode=sandbox, root=D:\path\to\your\project)
 [PASS] tunnel: active (ngrok, https://your-domain.ngrok-free.app)
 [PASS] delegate_mode: enable_delegate=true (get_pending_task & report_task_done active)
 [FAIL] cdp_connection: cannot connect to 127.0.0.1:9222: connection refused
-  Hint: On Windows, run .\scripts\start-chrome.ps1 -CdpPort 9222. Chrome 136+ requires a dedicated --user-data-dir. Manual PowerShell launch: $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1; & $chrome --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\gemlatch-chrome-profile" (macOS: open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chrome-profile"; Linux: google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemlatch-chrome-profile")
+  Hint: On Windows, run .\scripts\start-chrome.ps1 -CdpPort 9222. Chrome 136+ requires a dedicated --user-data-dir. Manual PowerShell launch: $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1; & $chrome --remote-debugging-port=9222 --user-data-dir="$env:LOCALAPPDATA\gemrelay-chrome-profile" (macOS: open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/.gemrelay-chrome-profile"; Linux: google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.gemrelay-chrome-profile")
 [SKIP] gemini_tab: skipped because CDP connection failed
 [SKIP] gemini_language: skipped because CDP connection failed
 [SKIP] gemini_login: skipped because CDP connection failed
 [SKIP] gemini_input: skipped because CDP connection failed
-Summary: 1 check(s) failed; resolve the Hint(s) above and re-run `gemlatch doctor`.
+Summary: 1 check(s) failed; resolve the Hint(s) above and re-run `gemrelay doctor`.
 ```
 
-全部就绪时，`gemlatch doctor` 会输出完整 `[PASS]` 状态以及当前观测到的 `ui_mode`、`web_model`，并附带 `tunnel`（本地隧道轻量检测，未检测到时输出 `[WARN]` 而不阻塞退出码）与 `gemini_language`（检测页面 `lang` 属性，非 `en*` 时输出 `[WARN]` 提示切至 English (US)）两项检查：
+全部就绪时，`gemrelay doctor` 会输出完整 `[PASS]` 状态以及当前观测到的 `ui_mode`、`web_model`，并附带 `tunnel`（本地隧道轻量检测，未检测到时输出 `[WARN]` 而不阻塞退出码）与 `gemini_language`（检测页面 `lang` 属性，非 `en*` 时输出 `[WARN]` 提示切至 English (US)）两项检查：
 
 ```text
 [PASS] gateway: reachable on 127.0.0.1:3006 (version=0.8.2, tools=14, fs_mode=sandbox, root=D:\path\to\your\project)
@@ -148,9 +148,9 @@ Summary: all active checks passed (port=3006, cdp_port=9222, skip_cdp=false).
 
 ### 2.1 `--ui-mode` 与 `--web-model` 硬性门禁（Fail-Closed）
 
-`gemlatch delegate` 支持强制校验 Gemini Web 的 UI 模式与模型名称，未达标时**直接取消远端任务并以退出码 `13`（`gate_mismatch`）拒发**，避免误在普通对话或非目标模型上空耗额度：
+`gemrelay delegate` 支持强制校验 Gemini Web 的 UI 模式与模型名称，未达标时**直接取消远端任务并以退出码 `13`（`gate_mismatch`）拒发**，避免误在普通对话或非目标模型上空耗额度：
 
-- **参数优先级**：CLI 参数（`--ui-mode` / `--web-model`） > 环境变量（`GEMLATCH_UI_MODE` / `GEMLATCH_WEB_MODEL`） > 默认不强制（`None`，仅做空白裁剪）。
+- **参数优先级**：CLI 参数（`--ui-mode` / `--web-model`） > 环境变量（`GEMRELAY_UI_MODE` / `GEMRELAY_WEB_MODEL`） > 默认不强制（`None`，仅做空白裁剪）。
 - **匹配语义**：
   - `--ui-mode`：忽略大小写的精确匹配（如 `task` / `chat`）。模式探测和切换共用同一套控件发现逻辑：优先使用 `selectors.toml` 的 `mode_button`，并兼容可见按钮、ARIA button/tab/menuitem 等语义控件；名称从精确文本、`aria-label`、`title`、显式 mode data 属性识别。控件必须位于输入区所属主区域，且可见、可操作、未禁用。当前状态由控件自身的 `aria-pressed`、`aria-selected`、`aria-current` 或明确的选中 class token 判断。发现 Task 按钮本身不会被当作已经处于 Task。
   - `--web-model`：支持逗号分隔或重复传参的候选模型列表（如 `"Pro,Thinking"`），按优先级依次匹配；按非字母数字分词，选择菜单项时优先精确匹配，再回退子集包含匹配。
@@ -158,13 +158,13 @@ Summary: all active checks passed (port=3006, cdp_port=9222, skip_cdp=false).
 
 ### 2.2 Task 模式推理强度
 
-- Task 模式下未指定 `--web-model` 且未配置 `GEMLATCH_WEB_MODEL` 时，GemLatch 会根据任务文本自动选择档位；`--task-reasoning auto` 可显式启用自动判断。复杂实现、架构/性能/安全审查、根因分析和多步骤任务倾向选 `Deeper analysis / Neon`；简短问答和简单任务默认选 `Everyday help / Hydrogen`。判断在本地完成，不会额外调用模型。
+- Task 模式下未指定 `--web-model` 且未配置 `GEMRELAY_WEB_MODEL` 时，GemRelay 会根据任务文本自动选择档位；`--task-reasoning auto` 可显式启用自动判断。复杂实现、架构/性能/安全审查、根因分析和多步骤任务倾向选 `Deeper analysis / Neon`；简短问答和简单任务默认选 `Everyday help / Hydrogen`。判断在本地完成，不会额外调用模型。
 - `--task-reasoning everyday` 手动选择 `Everyday help / Hydrogen`；`--task-reasoning deep` 手动选择 `Deeper analysis / Neon`。
 - 设置该参数会自动要求并验证 Task 模式，派发前也会重新读取页面确认模型；菜单或页面状态不匹配时拒绝发送。该参数与 `--web-model` 互斥。
 - 批处理可在 manifest 的 `defaults.task_reasoning` 或单个任务的 `task_reasoning` 中填写 `auto` / `everyday` / `deep`。自动判断是基于任务文本的本地启发式规则，任务复杂度判断可能不完全符合预期，可用 `everyday` / `deep` 手动覆盖。
 - 档位映射依赖 Gemini Web 当前菜单命名：`Everyday help` 对应 `Hydrogen`，`Deeper analysis` 对应 `Neon`；界面变更后需更新映射。
 
-若 Gemini 更新后无法发现模式控件，委派会继续 fail-closed 并返回退出码 `13`。可用 `gemlatch task probe-cdp --cdp-port 9222` 检查 `ui_mode`，或通过 `selectors.toml` 的 `mode_button` 配置经页面验证的选择器：
+若 Gemini 更新后无法发现模式控件，委派会继续 fail-closed 并返回退出码 `13`。可用 `gemrelay task probe-cdp --cdp-port 9222` 检查 `ui_mode`，或通过 `selectors.toml` 的 `mode_button` 配置经页面验证的选择器：
 
 ```toml
 mode_button = ["gem-segmented-button button", "button[aria-pressed]"]
@@ -174,15 +174,15 @@ mode_button = ["gem-segmented-button button", "button[aria-pressed]"]
 
 ```powershell
 # 同时要求处于 task 模式且使用指定模型
-gemlatch delegate --task-file .gemlatch/task.md --mention gemlatch --ui-mode task --web-model Pro --format json
+gemrelay delegate --task-file .gemrelay/task.md --mention gemrelay --ui-mode task --web-model Pro --format json
 ```
 
 ### 2.2 `probe-cdp` 与委派报告新增字段
 
-`gemlatch task probe-cdp` 的 `probe` 对象、`delegate` 最终 JSON/Markdown 报告以及 `.mcp-trash/delegate-session.json` 均包含当前观测到的 `ui_mode` 与 `web_model`（不存在时在报告中自动省略）：
+`gemrelay task probe-cdp` 的 `probe` 对象、`delegate` 最终 JSON/Markdown 报告以及 `.mcp-trash/delegate-session.json` 均包含当前观测到的 `ui_mode` 与 `web_model`（不存在时在报告中自动省略）：
 
 ```json
-// gemlatch task probe-cdp --cdp-port 9222（节选）
+// gemrelay task probe-cdp --cdp-port 9222（节选）
 {
   "ok": true,
   "gemini_tab_found": true,
@@ -197,7 +197,7 @@ gemlatch delegate --task-file .gemlatch/task.md --mention gemlatch --ui-mode tas
 ```
 
 ```json
-// gemlatch delegate --format json（节选）
+// gemrelay delegate --format json（节选）
 {
   "task_id": "task_20261202_095051_377ec4",
   "status": "completed",
@@ -210,7 +210,7 @@ gemlatch delegate --task-file .gemlatch/task.md --mention gemlatch --ui-mode tas
 
 ### 2.3 本机热切工作区与显式 `--unrestricted-fs` 自由模式
 
-- **本机热切工作区（默认安全模式可用）**：通过 `POST /local/workspace`、`gemlatch workspace set <PATH>` 或 `gemlatch delegate --workspace <DIR>`（以及派单脚本 `-AutoSwitchWorkspace` / `--auto-switch-workspace`），可在**无活跃任务且无飞行中写入**时原子切换网关 `--root`（忙碌返回 `409 Conflict`，安全模式下目标目录包含 `allowlist.toml` / `secret.key` 返回 `400`；接口受 `local_only` 中间件保护，经公网隧道访问一律 `403`）。
+- **本机热切工作区（默认安全模式可用）**：通过 `POST /local/workspace`、`gemrelay workspace set <PATH>` 或 `gemrelay delegate --workspace <DIR>`（以及派单脚本 `-AutoSwitchWorkspace` / `--auto-switch-workspace`），可在**无活跃任务且无飞行中写入**时原子切换网关 `--root`（忙碌返回 `409 Conflict`，安全模式下目标目录包含 `allowlist.toml` / `secret.key` 返回 `400`；接口受 `local_only` 中间件保护，经公网隧道访问一律 `403`）。
 - **显式 `--unrestricted-fs` 自由模式（Safe-by-Default）**：默认关闭；仅当启动时显式传入 `--unrestricted-fs` 或在 `allowlist.toml` 中设置 `allow_unrestricted_fs = true` 时启用。开启后允许工具使用绝对路径与 `..` 跨目录/跨盘读写，并支持省略 `--root`（默认当前目录）；但 **`allowlist.toml`、`secret.key`、`.git`、`.mcp-trash` 与 NTFS ADS (`:`) 仍强制受保护并拒绝访问**。
 
 ### 2.4 核心特性速览
@@ -219,7 +219,7 @@ gemlatch delegate --task-file .gemlatch/task.md --mention gemlatch --ui-mode tas
 - **服务端验收门（`--acceptance` / `--acceptance-note` / `--acceptance-cwd` / `--acceptance-timeout-sec` / `--max-acceptance-retries`）**：`report_task_done` 触发服务端真实执行命令（支持 `preset:<name>`），失败则自动打回 Web 端修错直至通过或耗尽重试上限。
 - **两层汇报（`--max-stdout-bytes` 默认 `3072` + `--report-path`）**：stdout 严格控制在 `<= 3 KB` 内，完整报告自动落盘至 `.mcp-trash/reports/<task_id>.json` 按需读取。
 - **第二会话交叉审查（`--cross-review` / `--review-model` / `--review-timeout-sec` / `--fail-on-review-blocker`）**：任务完成后另开独立只读会话审查 `git diff`，不污染主任务会话；若发现 `BLOCKER` 或 `CHANGES_REQUESTED` 且开启 `--fail-on-review-blocker`，返回退出码 `14`。
-- **批量队列（`gemlatch delegate-batch --batch-file`）**：顺序执行 JSON 清单中的多个独立子任务，支持 `--stop-on-error` 与优先级退出码聚合（单个任务项支持 `"attach": [...]` 与 `"attach_any": true/false`）。
+- **批量队列（`gemrelay delegate-batch --batch-file`）**：顺序执行 JSON 清单中的多个独立子任务，支持 `--stop-on-error` 与优先级退出码聚合（单个任务项支持 `"attach": [...]` 与 `"attach_any": true/false`）。
 
 ### 2.5 本地图片与文档附件（`--attach` / `--attach-any`）
 
@@ -227,18 +227,18 @@ gemlatch delegate --task-file .gemlatch/task.md --mention gemlatch --ui-mode tas
 
 ```powershell
 # 启动网关时配置只读外部目录白名单（严禁写入与作为命令 cwd）
-gemlatch --root D:\path\to\your\project --enable-delegate --read-root shots=C:\Users\you\Pictures\Screenshots
+gemrelay --root D:\path\to\your\project --enable-delegate --read-root shots=C:\Users\you\Pictures\Screenshots
 
 # 派单时可重复传入 --attach（支持工作区路径、@alias/rel/path 与白名单内绝对路径）
-gemlatch delegate --prompt "分析这张 UI 截图与需求文档" --template recon --mention gemlatch --attach @shots/ui.png --attach docs/spec.pdf --format json
+gemrelay delegate --prompt "分析这张 UI 截图与需求文档" --template recon --mention gemrelay --attach @shots/ui.png --attach docs/spec.pdf --format json
 
 # 确需上传白名单外文件或敏感文件名时，须显式传 --attach-any（网关控制文件仍永久禁止）
-gemlatch delegate --prompt "检查临时日志" --attach C:\temp\debug.log --attach-any --format json
+gemrelay delegate --prompt "检查临时日志" --attach C:\temp\debug.log --attach-any --format json
 ```
 
 - **安全边界（Fail-Closed）**：默认仅允许位于 `workspace_root ∪ extra_read_roots` 内、`<= 20 MiB` 的普通文件，禁止 `..` 穿越与符号链接逃逸，默认拦截 `.env*`、`id_rsa*`、`id_ed25519*`、`id_ecdsa*`、`id_dsa*`、`*.pem`、`*.p12`、`*.key`；受保护网关控制文件（`allowlist.toml`、`secret.key`、`current-mcp-url.txt`、`.runtime`）即使传入 `--attach-any` 亦永久禁止。校验失败在触碰 Chrome 前即返回退出码 `1`。
 - **上传与就绪保障**：优先通过 CDP `Page.setInterceptFileChooserDialog` + 受信任点击触发 `Page.fileChooserOpened`（并回退 `DOM.querySelector`），上传后等待预览芯片渲染且加载动画消失再发 Prompt；超时或被网页拒绝返回退出码 `12`，绝不静默丢附件继续发消息。
-- **可选环境变量**：`GEMLATCH_ATTACH_TIMEOUT_SEC`（附件预览等待超时，默认 `30`，范围 `1..=120`）；`GEMLATCH_READY_TIMEOUT_SEC`（新标签页冷启动输入框就绪超时，默认 `60`，范围 `1..=300`）。
+- **可选环境变量**：`GEMRELAY_ATTACH_TIMEOUT_SEC`（附件预览等待超时，默认 `30`，范围 `1..=120`）；`GEMRELAY_READY_TIMEOUT_SEC`（新标签页冷启动输入框就绪超时，默认 `60`，范围 `1..=300`）。
 
 ## 3. 退出码规范
 
@@ -251,7 +251,7 @@ gemlatch delegate --prompt "检查临时日志" --attach C:\temp\debug.log --att
 | `4` | `needs_human` | 登录过期、人机校验或 Allow/Deny 确认卡片超时，需切去 Chrome 人工处理 |
 | `5` | `timed_out` | 超过 `--timeout-sec` |
 | `6` | `cancelled` | 任务被取消（`task cancel` 或 `Ctrl+C`） |
-| `7` | `completed_unreported` | Web 停止生成但未调用 `report_task_done`（默认不采信文本中的 `GEMLATCH_DONE:`；仅在显式开启 `--allow-text-sentinel`、`task_id` 匹配且未配置服务端 `--acceptance` 门时作为兜底生效），可查看 `web_reply_excerpt` |
+| `7` | `completed_unreported` | Web 停止生成但未调用 `report_task_done`（默认不采信文本中的 `GEMRELAY_DONE:`；仅在显式开启 `--allow-text-sentinel`、`task_id` 匹配且未配置服务端 `--acceptance` 门时作为兜底生效），可查看 `web_reply_excerpt` |
 | `10` | `gateway_unreachable` | 网关未启动或未开启 `--enable-delegate` |
 | `11` | `workspace_conflict` | 存在未完成的活跃任务（可传 `--force`）或目标目录位于 `gateway_root` 外 |
 | `12` | `cdp_unavailable` | Chrome CDP 不可达或页面未就绪 |
@@ -290,7 +290,7 @@ attachment_preview = ['uploader-file-preview', '[data-test-id*="file-preview"]',
 
 脚本会绕过代理检查 `/health`（不可达返回 `10`），并校验目标目录（越出 `gateway_root` 返回 `11`）。目标目录位于 `gateway_root` 的子目录且传了 `-Acceptance` / `--acceptance` 时，脚本默认用仓库相对路径填充 `--acceptance-cwd`。`-AutoSwitchWorkspace` / `--auto-switch-workspace` 支持单任务与 `-BatchFile` / `--batch-file` 模式热切工作区。
 
-脚本支持 `-Template` / `-TaskText` / `-Acceptance` / `-CrossReview` / `-BatchFile` / `--ui-mode` / `--web-model`。可通过 `GEMLATCH_WEB_MODEL` 或参数指定模型。
+脚本支持 `-Template` / `-TaskText` / `-Acceptance` / `-CrossReview` / `-BatchFile` / `--ui-mode` / `--web-model`。可通过 `GEMRELAY_WEB_MODEL` 或参数指定模型。
 
 单任务模式还透传 `-Isolate` / `--isolate`、`-BaseRef` / `--base-ref`、`-ExportPatchOnly` / `--export-patch-only`、`-ShareCargoTarget` / `--share-cargo-target`、`-Detach` / `--detach`、`-AllowWrite` / `--allow-write` 和 `-ForbidWrite` / `--forbid-write`。PowerShell 可用数组传入多个路径模式，Bash 可重复传入相应选项。前台新对话遇到输入框冷启动超时（退出码 `1` 或 `12`）时，脚本会自动重试一次。
 
@@ -300,7 +300,7 @@ attachment_preview = ['uploader-file-preview', '[data-test-id*="file-preview"]',
 这是 **Google Gemini Developer Mode 的原生安全机制**：
 - 声明了 `readOnlyHint: true` 的只读工具（`workspace_snapshot`、`code_outline`、`code_search`、`batch_read`、`git_diff`、`get_pending_task`）默认 **0 弹窗**自动放行；
 - 写文件工具（`safe_patch`、`rollback_last`）和执行命令工具（`scoped_exec`、`shell_exec`）会被 Gemini 网页端强制拦截并弹出 **Allow / Deny** 确认卡片；
-- **GemLatch 合规红线**：严禁通过 CDP 自动代点 Allow 或绕过安全确认卡片。检测到 Allow / Deny 确认卡片时，CLI 会即时在终端响铃提示并在桌面端弹出提醒通知（不会自动点击，设置 `GEMLATCH_NO_NOTIFY=1` 可静音桌面通知）。
+- **GemRelay 合规红线**：严禁通过 CDP 自动代点 Allow 或绕过安全确认卡片。检测到 Allow / Deny 确认卡片时，CLI 会即时在终端响铃提示并在桌面端弹出提醒通知（不会自动点击，设置 `GEMRELAY_NO_NOTIFY=1` 可静音桌面通知）。
 
 ### 如何合规减少弹窗？
 1. **两阶段漏斗（Recon → 一次合并施工）**：先用 `-Template recon` 让 Gemini 纯只读摸清所有路径与行号（0 弹窗），再用 `-Template build` 要求它把所有文件改动合并成 **1–2 次多文件 `safe_patch`** 一次性提交，而不是改一个文件弹一次。
@@ -312,13 +312,13 @@ attachment_preview = ['uploader-file-preview', '[data-test-id*="file-preview"]',
 ## 隔离派单与后台等待
 
 ```powershell
-gemlatch delegate --isolate --detach --task-file task.md --allow-write "src/**" --forbid-write "Cargo.toml"
-gemlatch wait <task_id> --timeout 600 --format json
+gemrelay delegate --isolate --detach --task-file task.md --allow-write "src/**" --forbid-write "Cargo.toml"
+gemrelay wait <task_id> --timeout 600 --format json
 ```
 
 隔离 checkout 在系统缓存目录中从 `HEAD` 或 `--base-ref` 建立。原工作区的未提交改动不会进入 checkout。网关同一时刻持有一个租约，隔离期间外部工作区切换返回 `409 workspace_conflict`。`--share-cargo-target` 可复用原仓库的 Cargo 构建目录。
 
-成功交付生成以任务 base 为父提交的单个完整提交，报告包含 `commit_sha`、`delivery_tree`、`diff_stat` 和 `merge_command`。此提交由 `refs/gemlatch/deliveries/<task_id>` 保持可达，原隔离分支历史不被重写。多提交和剩余未提交变更一起参与交付；子目录任务只交付约定目录内的内容。base 不再是 HEAD 的祖先、分支变化或验证失败时，不返回交付命令并保留 worktree。
+成功交付生成以任务 base 为父提交的单个完整提交，报告包含 `commit_sha`、`delivery_tree`、`diff_stat` 和 `merge_command`。此提交由 `refs/gemrelay/deliveries/<task_id>` 保持可达，原隔离分支历史不被重写。多提交和剩余未提交变更一起参与交付；子目录任务只交付约定目录内的内容。base 不再是 HEAD 的祖先、分支变化或验证失败时，不返回交付命令并保留 worktree。
 
 `--export-patch-only` 支持文本和二进制新增、修改及删除。`delivery_patch_path` 指向经过应用验证的原始交付补丁，位于 `.runtime/<port>/reports/recovery/<task_id>/`；在具有相同 base 的仓库中使用 `git apply --binary <delivery_patch_path>` 应用。`recovery_path` 指向完整 worktree 恢复补丁，包含交付范围外及被 Git 忽略的普通文件；`recovery_sha256` 是校验值。运行时目录和快照垃圾目录不参与此类 Git 交付。普通 `patch_path` 用于检查；`patch_applicable=false` 表示已脱敏或缺少二进制 payload，不能用于恢复。
 

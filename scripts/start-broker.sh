@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start `gemlatch broker` bound to 127.0.0.1:3007 by default for exposure
+# Start `gemrelay broker` bound to 127.0.0.1:3007 by default for exposure
 # behind `cloudflared` (Cloudflare Tunnel) or `Caddy` HTTPS reverse proxy.
 set -euo pipefail
 
@@ -21,22 +21,22 @@ SELECTORS_FILE="${SELECTORS_FILE:-}"
 LOG_LEVEL="${LOG_LEVEL:-info}"
 LOG_FILE="${LOG_FILE:-}"
 LOG_MAX_MB="${LOG_MAX_MB:-10}"
-GEMLATCH_BIN="${GEMLATCH_BIN:-}"
+GEMRELAY_BIN="${GEMRELAY_BIN:-}"
 
-if [[ -z "$GEMLATCH_BIN" ]]; then
-  if command -v gemlatch >/dev/null 2>&1; then
-    GEMLATCH_BIN="$(command -v gemlatch)"
-  elif [[ -x "$REPO_ROOT/gemlatch" ]]; then
-    GEMLATCH_BIN="$REPO_ROOT/gemlatch"
-  elif [[ -x "$REPO_ROOT/target/release/gemlatch" ]]; then
-    GEMLATCH_BIN="$REPO_ROOT/target/release/gemlatch"
+if [[ -z "$GEMRELAY_BIN" ]]; then
+  if command -v gemrelay >/dev/null 2>&1; then
+    GEMRELAY_BIN="$(command -v gemrelay)"
+  elif [[ -x "$REPO_ROOT/gemrelay" ]]; then
+    GEMRELAY_BIN="$REPO_ROOT/gemrelay"
+  elif [[ -x "$REPO_ROOT/target/release/gemrelay" ]]; then
+    GEMRELAY_BIN="$REPO_ROOT/target/release/gemrelay"
   else
-    echo "start-broker.sh: gemlatch binary not found. Set GEMLATCH_BIN=/path/to/gemlatch." >&2
+    echo "start-broker.sh: gemrelay binary not found. Set GEMRELAY_BIN=/path/to/gemrelay." >&2
     exit 1
   fi
 fi
 
-CMD=("$GEMLATCH_BIN" broker)
+CMD=("$GEMRELAY_BIN" broker)
 if [[ -n "$BROKER_CONFIG" ]]; then
   CMD+=(--config "$BROKER_CONFIG")
 else

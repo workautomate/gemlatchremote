@@ -6,17 +6,17 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use gemlatch::delegate::{
+use gemrelay::delegate::{
     DelegateReport, EXIT_COMPLETED, exit_code_for_status, exit_reason_for_status, worktree,
 };
-use gemlatch::guard::ExecutionGuard;
-use gemlatch::redact::TextKind;
-use gemlatch::runtime_state::{
+use gemrelay::guard::ExecutionGuard;
+use gemrelay::redact::TextKind;
+use gemrelay::runtime_state::{
     Lease, RuntimeState, WorkerHealth, new_managed_id, process_identity, unix_now,
     worker_may_be_alive,
 };
-use gemlatch::sandbox::strip_verbatim_prefix;
-use gemlatch::task_bus::{
+use gemrelay::sandbox::strip_verbatim_prefix;
+use gemrelay::task_bus::{
     FinalizeTaskRequest, SubmitTaskRequest, TaskSnapshot, TaskStatus, TaskTemplate,
 };
 use serde::Deserialize;
@@ -118,7 +118,7 @@ impl WorkspaceManager {
             }
             None => {}
         }
-        let map_bus = |e: gemlatch::task_bus::TaskBusError| {
+        let map_bus = |e: gemrelay::task_bus::TaskBusError| {
             // Keep the original task-bus error shape for callers.
             let text = current.redactor().redact(TextKind::Source, &e.to_string());
             (task_bus_status(&e), Json(json!({"error": text})))
@@ -204,7 +204,7 @@ impl WorkspaceManager {
             } else {
                 let mut lease = lease;
                 lease.worker_pid = None;
-                lease.expires_at = gemlatch::clock::Utc::now();
+                lease.expires_at = gemrelay::clock::Utc::now();
                 runtime.set_lease(&lease).map_err(internal)?;
             }
         }
@@ -357,7 +357,7 @@ impl WorkspaceManager {
             .filter(|h| h.task_id == lease.task_id)
         else {
             // Legacy workers have a hard deadline, never an indefinite PID-only lease.
-            return Ok(lease.expires_at <= gemlatch::clock::Utc::now());
+            return Ok(lease.expires_at <= gemrelay::clock::Utc::now());
         };
         let now = unix_now();
         if let Some(pid) = lease.worker_pid
@@ -404,7 +404,7 @@ impl WorkspaceManager {
                 })
                 .min(3600)
                 .saturating_add(30);
-            let overdue_seconds = (gemlatch::clock::Utc::now() - lease.expires_at)
+            let overdue_seconds = (gemrelay::clock::Utc::now() - lease.expires_at)
                 .num_milliseconds()
                 .max(0) as u64
                 / 1000;
@@ -412,7 +412,7 @@ impl WorkspaceManager {
                 health.phase_started_unix <= now.saturating_sub(overdue_seconds);
             !started_before_deadline || now.saturating_sub(health.phase_started_unix) > allowance
         } else {
-            lease.expires_at <= gemlatch::clock::Utc::now() || stalled
+            lease.expires_at <= gemrelay::clock::Utc::now() || stalled
         };
         Ok(expired || stale_heartbeat || health.cancellation_unix.is_some())
     }
@@ -523,7 +523,7 @@ impl WorkspaceManager {
             .map_err(internal)?;
         }
         let full_path = runtime.full_report_path(&lease.task_id).map_err(internal)?;
-        gemlatch::delegate::update_managed_full_report(&full_path, &report).map_err(internal)?;
+        gemrelay::delegate::update_managed_full_report(&full_path, &report).map_err(internal)?;
         report.report_path = Some(strip_verbatim_prefix(&full_path).display().to_string());
         runtime.set_completed_report(&report).map_err(internal)?;
         if report
@@ -746,8 +746,8 @@ pub(super) fn routes() -> Router<LocalAppState> {
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
-    use gemlatch::clock::{TimeDelta, Utc};
-    use gemlatch::tools::AgentTools;
+    use gemrelay::clock::{TimeDelta, Utc};
+    use gemrelay::tools::AgentTools;
     fn fixture() -> (tempfile::TempDir, WorkspaceManager, Lease) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("root");
@@ -773,7 +773,7 @@ mod recovery_tests {
             cli_read_roots: vec![],
             dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
             allow_broad_read_root: false,
-            snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
+            snapshot_retention_hours: gemrelay::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
             no_redact: false,
             redaction_key: None,
             runtime: Some(runtime),
@@ -791,7 +791,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn workspace_switch_claim_is_transactional_across_instances() {
-        use gemlatch::runtime_state::WorkspaceLock;
+        use gemrelay::runtime_state::WorkspaceLock;
         let (temp, manager, lease) = fixture();
         let target = temp.path().join("target");
         std::fs::create_dir(&target).unwrap();
@@ -831,7 +831,7 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn restart_reclaims_both_managed_roots_only_after_previous_owner_exits() {
-        use gemlatch::runtime_state::WorkspaceLock;
+        use gemrelay::runtime_state::WorkspaceLock;
         let (temp, manager, mut lease) = fixture();
         lease.active_root = temp.path().join("active");
         std::fs::create_dir(&lease.active_root).unwrap();
@@ -859,7 +859,7 @@ mod recovery_tests {
 
     #[test]
     fn task_report_waits_for_cleanup_but_exposes_retained_worktree() {
-        use gemlatch::runtime_state::IsolationResult;
+        use gemrelay::runtime_state::IsolationResult;
         let (_temp, manager, mut lease) = fixture();
         let bus = manager.current_tools().task_bus().unwrap();
         let task = bus

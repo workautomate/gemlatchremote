@@ -52,7 +52,7 @@ def main():
     args = parser.parse_args()
     audit(ROOT)
     if args.fresh_resolution:
-        with tempfile.TemporaryDirectory(prefix="gemlatch-resolution-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="gemrelay-resolution-") as temporary:
             target = Path(temporary)
             shutil.copy2(ROOT / "Cargo.toml", target)
             shutil.copy2(ROOT / "allowlist.toml", target)

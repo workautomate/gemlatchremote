@@ -1,16 +1,16 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Self-healing Windows watchdog for the GemLatch Remote Chrome Broker stack.
+    Self-healing Windows watchdog for the GemRelay Remote Chrome Broker stack.
 
 .DESCRIPTION
-    Supervises dedicated Chrome (CDP), `gemlatch.exe broker`, and an optional
+    Supervises dedicated Chrome (CDP), `gemrelay.exe broker`, and an optional
     `cloudflared` tunnel:
       - Polls Chrome CDP (`/json/version`) and Broker (`/broker/v1/health`, `/broker/v1/ready`).
       - Requires consecutive failures (`-FailThreshold`) before restarting Chrome,
         and checks active Broker sessions to avoid interrupting in-flight tasks.
       - Uses exponential backoff with random jitter and a restart-storm circuit breaker.
-      - Rotates logs automatically under `%LOCALAPPDATA%\gemlatch\logs\watchdog.log`.
+      - Rotates logs automatically under `%LOCALAPPDATA%\gemrelay\logs\watchdog.log`.
 #>
 [CmdletBinding()]
 param(
@@ -18,13 +18,13 @@ param(
     [string]$BindAddr = '127.0.0.1:3007',
     [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
-    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemrelay-chrome-profile'),
     [string]$ProfileName = '',
     [string]$TokenFile = '',
     [string]$StateDir = '',
     [int]$MaxConcurrency = 1,
     [int]$DefaultTtlSec = 600,
-    [string]$GemlatchBin = '',
+    [string]$GemrelayBin = '',
     [string]$ChromePath = '',
     [string]$SelectorsFile = '',
     [string]$NotifyWebhook = '',
@@ -38,7 +38,7 @@ param(
     [int]$MaxRestartsPerWindow = 5,
     [int]$RestartWindowSec = 600,
     [int]$StormCooldownSec = 180,
-    [string]$LogDir = (Join-Path $env:LOCALAPPDATA 'gemlatch\logs'),
+    [string]$LogDir = (Join-Path $env:LOCALAPPDATA 'gemrelay\logs'),
     [int]$MaxLogMB = 10,
     [string]$BrokerLogLevel = 'info'
 )
@@ -60,16 +60,16 @@ if (-not (Test-Path -LiteralPath $LogDir -PathType Container)) {
 }
 $logFile = Join-Path $LogDir 'watchdog.log'
 
-if ([string]::IsNullOrWhiteSpace($GemlatchBin)) {
-    $cmd = Get-Command gemlatch.exe -ErrorAction SilentlyContinue
+if ([string]::IsNullOrWhiteSpace($GemrelayBin)) {
+    $cmd = Get-Command gemrelay.exe -ErrorAction SilentlyContinue
     if ($null -ne $cmd) {
-        $GemlatchBin = $cmd.Source
-    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'gemlatch.exe') -PathType Leaf) {
-        $GemlatchBin = Join-Path $repoRoot 'gemlatch.exe'
-    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'target\release\gemlatch.exe') -PathType Leaf) {
-        $GemlatchBin = Join-Path $repoRoot 'target\release\gemlatch.exe'
+        $GemrelayBin = $cmd.Source
+    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'gemrelay.exe') -PathType Leaf) {
+        $GemrelayBin = Join-Path $repoRoot 'gemrelay.exe'
+    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'target\release\gemrelay.exe') -PathType Leaf) {
+        $GemrelayBin = Join-Path $repoRoot 'target\release\gemrelay.exe'
     } else {
-        throw 'watch-gemlatch.ps1: gemlatch.exe not found. Pass -GemlatchBin or place gemlatch.exe on PATH.'
+        throw 'watch-gemrelay.ps1: gemrelay.exe not found. Pass -GemrelayBin or place gemrelay.exe on PATH.'
     }
 }
 
@@ -83,7 +83,7 @@ if ($useCloudflared -and [string]::IsNullOrWhiteSpace($CloudflaredBin)) {
     if ($null -ne $cfCmd) {
         $CloudflaredBin = $cfCmd.Source
     } else {
-        throw 'watch-gemlatch.ps1: Cloudflare tunnel was configured, but cloudflared.exe was not found on PATH.'
+        throw 'watch-gemrelay.ps1: Cloudflare tunnel was configured, but cloudflared.exe was not found on PATH.'
     }
 }
 
@@ -130,7 +130,7 @@ function Send-WatchAlert {
     if ([string]::IsNullOrWhiteSpace($NotifyWebhook)) { return }
     try {
         $payload = @{
-            event = 'gemlatch_watchdog_alert'
+            event = 'gemrelay_watchdog_alert'
             component = $Component
             reason = $Reason
             host = $env:COMPUTERNAME
@@ -223,8 +223,8 @@ function Start-BrokerChild {
     $quotedArgs = @($brokerArgs | ForEach-Object { Format-ProcessArg $_ })
     $outLog = Join-Path $LogDir 'broker-stdout.log'
     $errLog = Join-Path $LogDir 'broker-stderr.log'
-    Write-WatchLog 'INFO' ("Starting broker: {0} {1}" -f $GemlatchBin, ($quotedArgs -join ' '))
-    return Start-Process -FilePath $GemlatchBin -ArgumentList $quotedArgs -PassThru -WindowStyle Hidden `
+    Write-WatchLog 'INFO' ("Starting broker: {0} {1}" -f $GemrelayBin, ($quotedArgs -join ' '))
+    return Start-Process -FilePath $GemrelayBin -ArgumentList $quotedArgs -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $outLog -RedirectStandardError $errLog
 }
 
@@ -235,11 +235,11 @@ function Start-CloudflaredChild {
     $displayArgs = ''
     if ($useCloudflaredTokenFile) {
         if (-not (Test-Path -LiteralPath $CloudflaredTokenFile -PathType Leaf)) {
-            throw "watch-gemlatch.ps1: CloudflaredTokenFile does not exist: $CloudflaredTokenFile"
+            throw "watch-gemrelay.ps1: CloudflaredTokenFile does not exist: $CloudflaredTokenFile"
         }
         $cfToken = (Get-Content -LiteralPath $CloudflaredTokenFile -Raw -ErrorAction Stop).Trim()
         if ([string]::IsNullOrWhiteSpace($cfToken)) {
-            throw "watch-gemlatch.ps1: CloudflaredTokenFile is empty: $CloudflaredTokenFile"
+            throw "watch-gemrelay.ps1: CloudflaredTokenFile is empty: $CloudflaredTokenFile"
         }
         $effectiveArgs = @('tunnel', 'run', '--token', $cfToken)
         $displayArgs = "tunnel run --token [REDACTED from $CloudflaredTokenFile]"
@@ -277,7 +277,7 @@ function Invoke-RestartWithStormGuard {
     return (& $Action)
 }
 
-Write-WatchLog 'INFO' ("GemLatch Windows watchdog starting (bind={0}, cdp=127.0.0.1:{1}, interval={2}s, fail_threshold={3})" -f $BindAddr, $CdpPort, $CheckIntervalSec, $FailThreshold)
+Write-WatchLog 'INFO' ("GemRelay Windows watchdog starting (bind={0}, cdp=127.0.0.1:{1}, interval={2}s, fail_threshold={3})" -f $BindAddr, $CdpPort, $CheckIntervalSec, $FailThreshold)
 
 # Initial startup: Chrome -> Broker -> optional cloudflared.
 $startChromeScript = Join-Path $scriptDir 'start-chrome.ps1'

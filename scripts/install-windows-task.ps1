@@ -1,23 +1,23 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Register or remove a Windows Scheduled Task for the GemLatch Broker watchdog.
+    Register or remove a Windows Scheduled Task for the GemRelay Broker watchdog.
 
 .DESCRIPTION
-    Runs `scripts\watch-gemlatch.ps1` hidden at user logon with Windows Task Scheduler
+    Runs `scripts\watch-gemrelay.ps1` hidden at user logon with Windows Task Scheduler
     pitfalls disabled (ExecutionTimeLimit = PT0S so tasks are not killed after 3 days,
     and battery restrictions disabled).
 #>
 [CmdletBinding()]
 param(
-    [string]$TaskName = 'GemLatchBrokerWatchdog',
+    [string]$TaskName = 'GemRelayBrokerWatchdog',
     [string]$ConfigFile = '',
     [string]$BindAddr = '127.0.0.1:3007',
     [string]$AllowCidrs = '',
     [int]$CdpPort = 9222,
-    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemrelay-chrome-profile'),
     [string]$ProfileName = '',
-    [string]$GemlatchBin = '',
+    [string]$GemrelayBin = '',
     [string]$NotifyWebhook = '',
     [string]$NovncUrl = '',
     [string]$CloudflaredTunnelName = '',
@@ -45,7 +45,7 @@ if ($Uninstall) {
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$watchScript = (Resolve-Path -LiteralPath (Join-Path $scriptDir 'watch-gemlatch.ps1')).ProviderPath
+$watchScript = (Resolve-Path -LiteralPath (Join-Path $scriptDir 'watch-gemrelay.ps1')).ProviderPath
 
 $psArgs = @(
     '-NoProfile',
@@ -66,8 +66,8 @@ if (-not [string]::IsNullOrWhiteSpace($ConfigFile)) {
 if (-not [string]::IsNullOrWhiteSpace($AllowCidrs)) {
     $psArgs += @('-AllowCidrs', ('"{0}"' -f $AllowCidrs))
 }
-if (-not [string]::IsNullOrWhiteSpace($GemlatchBin)) {
-    $psArgs += @('-GemlatchBin', ('"{0}"' -f $GemlatchBin))
+if (-not [string]::IsNullOrWhiteSpace($GemrelayBin)) {
+    $psArgs += @('-GemrelayBin', ('"{0}"' -f $GemrelayBin))
 }
 if (-not [string]::IsNullOrWhiteSpace($NotifyWebhook)) {
     $psArgs += @('-NotifyWebhook', ('"{0}"' -f $NotifyWebhook))
@@ -109,7 +109,7 @@ Register-ScheduledTask `
     -Action $action `
     -Trigger $trigger `
     -Settings $settings `
-    -Description 'Self-healing watchdog for GemLatch Chrome CDP + Remote Broker (+ optional cloudflared).' `
+    -Description 'Self-healing watchdog for GemRelay Chrome CDP + Remote Broker (+ optional cloudflared).' `
     -Force | Out-Null
 
 Write-Host "Registered scheduled task '$TaskName' (runs at logon for $env:USERNAME)." -ForegroundColor Green

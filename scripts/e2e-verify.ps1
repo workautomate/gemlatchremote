@@ -13,7 +13,7 @@ $OutputEncoding = [Console]::OutputEncoding
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot '.runtime'
-$Exe = Join-Path $repoRoot 'target\release\gemlatch.exe'
+$Exe = Join-Path $repoRoot 'target\release\gemrelay.exe'
 $UrlFile = Join-Path $runtimeDir 'current-mcp-url.txt'
 $LastWorkspaceFile = Join-Path $runtimeDir 'last-workspace.txt'
 $Results = New-Object System.Collections.Generic.List[object]
@@ -199,7 +199,7 @@ Run-Case 5 'HTTPS initialize & instructions' {
     if (-not $script:Endpoint) { throw "$UrlFile does not contain a valid private HTTPS MCP URL." }
     $payload = @{
         jsonrpc = '2.0'; id = 1; method = 'initialize'
-        params = @{ protocolVersion = '2025-11-25'; capabilities = @{}; clientInfo = @{ name = 'gemlatch-e2e'; version = '1.0' } }
+        params = @{ protocolVersion = '2025-11-25'; capabilities = @{}; clientInfo = @{ name = 'gemrelay-e2e'; version = '1.0' } }
     }
     $reply = Invoke-Mcp $payload
     $instructions = if ($null -ne $reply.Json) { [string]$reply.Json.result.instructions } else { '' }
@@ -409,7 +409,7 @@ Run-Case 14 'Local /abort endpoint' {
 }
 
 Write-Host ''
-Write-Host 'gemlatch - 14-item end-to-end acceptance' -ForegroundColor Cyan
+Write-Host 'gemrelay - 14-item end-to-end acceptance' -ForegroundColor Cyan
 $Results | Format-Table -Property ID, Status, Check, Detail -AutoSize -Wrap | Out-Host
 $failed = @($Results | Where-Object { $_.Status -ne 'PASS' })
 if ($failed.Count -eq 0) {

@@ -3,16 +3,16 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use clap::Parser;
-use gemlatch::delegate::{
+use gemrelay::delegate::{
     BatchCliOptions, DelegateError, DelegateErrorKind, DelegateOptions, DoctorFormat,
     DoctorOptions, OutputFormat, TaskSubmitOptions, emit_error_json, parse_web_model_candidates,
     run_delegate, run_delegate_batch, run_delegate_worker, run_doctor, run_probe_cdp,
     run_task_cancel, run_task_status, run_task_submit, run_wait, run_workspace_get,
     run_workspace_set,
 };
-use gemlatch::guard::ExecutionGuard;
-use gemlatch::install_rule::{InstallRuleOptions, run_install_rule};
-use gemlatch::tools::{AgentTools, McpServer, ToolOptions, tool_definitions_with_options};
+use gemrelay::guard::ExecutionGuard;
+use gemrelay::install_rule::{InstallRuleOptions, run_install_rule};
+use gemrelay::tools::{AgentTools, McpServer, ToolOptions, tool_definitions_with_options};
 use tokio_util::sync::CancellationToken;
 
 #[path = "main/auth.rs"]
@@ -39,7 +39,7 @@ type AppResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const KEY_LENGTH: usize = 43;
 const MAX_MCP_BODY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Optional workstation defaults loaded from `~/.config/gemlatch/config.toml`
+/// Optional workstation defaults loaded from `~/.config/gemrelay/config.toml`
 /// (precedence: CLI flags > environment variables > config.toml).
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 struct UserConfig {
@@ -86,7 +86,7 @@ fn load_user_config() -> UserConfig {
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| user_home_dir().map(|h| h.join(".config")));
-    let Some(path) = base.map(|b| b.join("gemlatch").join("config.toml")) else {
+    let Some(path) = base.map(|b| b.join("gemrelay").join("config.toml")) else {
         return UserConfig::default();
     };
     let raw = match std::fs::read_to_string(&path) {
@@ -94,7 +94,7 @@ fn load_user_config() -> UserConfig {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return UserConfig::default(),
         Err(err) => {
             eprintln!(
-                "gemlatch: warning: failed to read {}: {err}",
+                "gemrelay: warning: failed to read {}: {err}",
                 path.display()
             );
             return UserConfig::default();
@@ -104,7 +104,7 @@ fn load_user_config() -> UserConfig {
         Ok(cfg) => cfg,
         Err(err) => {
             eprintln!(
-                "gemlatch: warning: failed to parse {}: {err}",
+                "gemrelay: warning: failed to parse {}: {err}",
                 path.display()
             );
             UserConfig::default()
@@ -127,9 +127,9 @@ fn resolve_broker_token(
 ) -> Option<String> {
     let resolved = cli_token
         .or_else(|| cli_token_file.as_deref().and_then(read_token_file))
-        .or_else(|| std::env::var("GEMLATCH_BROKER_TOKEN").ok())
+        .or_else(|| std::env::var("GEMRELAY_BROKER_TOKEN").ok())
         .or_else(|| {
-            std::env::var_os("GEMLATCH_BROKER_TOKEN_FILE")
+            std::env::var_os("GEMRELAY_BROKER_TOKEN_FILE")
                 .filter(|v| !v.is_empty())
                 .and_then(|p| read_token_file(std::path::Path::new(&p)))
         })
@@ -138,25 +138,25 @@ fn resolve_broker_token(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     if let Some(tok) = &resolved {
-        gemlatch::logging::register_secret(tok);
+        gemrelay::logging::register_secret(tok);
     }
     resolved
 }
 
-fn resolve_broker_file_config(cli: &Cli) -> Option<gemlatch::broker::BrokerFileConfig> {
+fn resolve_broker_file_config(cli: &Cli) -> Option<gemrelay::broker::BrokerFileConfig> {
     let Commands::Broker(args) = cli.command.as_ref()? else {
         return None;
     };
     let path = args.config.clone().or_else(|| {
-        std::env::var_os("GEMLATCH_BROKER_CONFIG")
+        std::env::var_os("GEMRELAY_BROKER_CONFIG")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
     })?;
     let expanded = expand_tilde(&path);
-    match gemlatch::broker::load_broker_file_config(&expanded) {
+    match gemrelay::broker::load_broker_file_config(&expanded) {
         Ok(cfg) => Some(cfg),
         Err(err) => {
-            eprintln!("gemlatch broker: {err}");
+            eprintln!("gemrelay broker: {err}");
             std::process::exit(1);
         }
     }
@@ -165,37 +165,37 @@ fn resolve_broker_file_config(cli: &Cli) -> Option<gemlatch::broker::BrokerFileC
 fn init_logging(
     cli: &Cli,
     cfg: &UserConfig,
-    broker_file_cfg: Option<&gemlatch::broker::BrokerFileConfig>,
+    broker_file_cfg: Option<&gemrelay::broker::BrokerFileConfig>,
 ) {
     let default_level = match &cli.command {
         None
         | Some(Commands::Broker(_))
         | Some(Commands::Setup(_))
-        | Some(Commands::DelegateWorker { .. }) => gemlatch::logging::LogLevel::Info,
-        Some(_) => gemlatch::logging::LogLevel::Warn,
+        | Some(Commands::DelegateWorker { .. }) => gemrelay::logging::LogLevel::Info,
+        Some(_) => gemrelay::logging::LogLevel::Warn,
     };
     let cfg_log_level = broker_file_cfg
         .and_then(|b| b.log_level.as_deref())
         .or(cfg.log_level.as_deref());
     let level = if let Some(cli_level) = cli.log_level {
         cli_level.to_log_level()
-    } else if let Ok(raw) = std::env::var("GEMLATCH_LOG")
+    } else if let Ok(raw) = std::env::var("GEMRELAY_LOG")
         && !raw.trim().is_empty()
     {
-        match gemlatch::logging::LogLevel::parse(&raw) {
+        match gemrelay::logging::LogLevel::parse(&raw) {
             Ok(parsed) => parsed,
             Err(err) => {
-                eprintln!("gemlatch: warning: {err}; using default level");
+                eprintln!("gemrelay: warning: {err}; using default level");
                 default_level
             }
         }
     } else if let Some(raw) = cfg_log_level
         && !raw.trim().is_empty()
     {
-        match gemlatch::logging::LogLevel::parse(raw) {
+        match gemrelay::logging::LogLevel::parse(raw) {
             Ok(parsed) => parsed,
             Err(err) => {
-                eprintln!("gemlatch: warning: config log_level: {err}; using default level");
+                eprintln!("gemrelay: warning: config log_level: {err}; using default level");
                 default_level
             }
         }
@@ -207,7 +207,7 @@ fn init_logging(
         .log_file
         .clone()
         .or_else(|| {
-            std::env::var_os("GEMLATCH_LOG_FILE")
+            std::env::var_os("GEMRELAY_LOG_FILE")
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from)
         })
@@ -218,26 +218,26 @@ fn init_logging(
     let max_mb = cli
         .log_max_mb
         .or_else(|| {
-            std::env::var("GEMLATCH_LOG_MAX_MB")
+            std::env::var("GEMRELAY_LOG_MAX_MB")
                 .ok()
                 .and_then(|v| v.trim().parse::<u64>().ok())
         })
         .or_else(|| broker_file_cfg.and_then(|b| b.log_max_mb))
         .or(cfg.log_max_mb)
-        .unwrap_or(gemlatch::logging::DEFAULT_LOG_MAX_MB);
+        .unwrap_or(gemrelay::logging::DEFAULT_LOG_MAX_MB);
 
-    let log_cfg = gemlatch::logging::LogConfig {
+    let log_cfg = gemrelay::logging::LogConfig {
         level,
         file: file.clone(),
         max_file_bytes: max_mb.saturating_mul(1024 * 1024),
-        max_backups: gemlatch::logging::DEFAULT_LOG_BACKUPS,
+        max_backups: gemrelay::logging::DEFAULT_LOG_BACKUPS,
         stderr: true,
     };
-    if let Err(err) = gemlatch::logging::init(log_cfg) {
-        eprintln!("gemlatch: warning: failed to initialize log file: {err}");
+    if let Err(err) = gemrelay::logging::init(log_cfg) {
+        eprintln!("gemrelay: warning: failed to initialize log file: {err}");
     }
-    gemlatch::log_debug!(
-        target: "gemlatch::init",
+    gemrelay::log_debug!(
+        target: "gemrelay::init",
         "logging initialized: level={} file={} max_mb={}",
         level.as_str(),
         file.as_ref()
@@ -253,16 +253,16 @@ async fn resolve_effective_broker_url(
     token: Option<&str>,
 ) -> Option<String> {
     let primary = cli_url
-        .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+        .or_else(|| std::env::var("GEMRELAY_BROKER_URL").ok())
         .or_else(|| cfg.broker_url.clone())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
     let fallback = cli_fallback
-        .or_else(|| std::env::var("GEMLATCH_BROKER_FALLBACK_URL").ok())
+        .or_else(|| std::env::var("GEMRELAY_BROKER_FALLBACK_URL").ok())
         .or_else(|| cfg.broker_fallback_url.clone())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    gemlatch::broker::resolve_reachable_broker_url(
+    gemrelay::broker::resolve_reachable_broker_url(
         primary,
         fallback,
         token,
@@ -340,11 +340,11 @@ async fn run(cli: Cli) -> AppResult<()> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, cli.port)).await?;
     let address = listener.local_addr()?;
     let key = load_key(&key_file, cli.rotate_key)?;
-    gemlatch::logging::register_secret(key.as_str());
+    gemrelay::logging::register_secret(key.as_str());
     let tools = tools.with_redaction(cli.no_redact, Some(key.as_str()))?;
     let runtime = if enable_delegate {
         let parent = allowlist.parent().expect("absolute allowlist path");
-        Some(Arc::new(gemlatch::runtime_state::RuntimeState::open(
+        Some(Arc::new(gemrelay::runtime_state::RuntimeState::open(
             parent,
             address.port(),
         )?))
@@ -359,7 +359,7 @@ async fn run(cli: Cli) -> AppResult<()> {
     let shutdown = CancellationToken::new();
     let guard = ExecutionGuard::new();
     let shared_tools = Arc::new(std::sync::RwLock::new(Arc::new(tools)));
-    let workspace_lock = gemlatch::runtime_state::WorkspaceLock::acquire(
+    let workspace_lock = gemrelay::runtime_state::WorkspaceLock::acquire(
         shared_tools.read().expect("tools").root(),
     )?;
     let manager = Arc::new(WorkspaceManager {
@@ -396,30 +396,30 @@ async fn run(cli: Cli) -> AppResult<()> {
             resolve_broker_token(cli.broker_token, cli.broker_token_file, &user_cfg).ok_or_else(
                 || {
                     io::Error::other(
-                        "--connect-broker requires --broker-token, --broker-token-file, GEMLATCH_BROKER_TOKEN, or config.toml broker_token",
+                        "--connect-broker requires --broker-token, --broker-token-file, GEMRELAY_BROKER_TOKEN, or config.toml broker_token",
                     )
                 },
             )?;
         let broker_url = cli
             .broker_url
-            .or_else(|| std::env::var("GEMLATCH_BROKER_URL").ok())
+            .or_else(|| std::env::var("GEMRELAY_BROKER_URL").ok())
             .or_else(|| user_cfg.broker_url.clone())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 io::Error::other(
-                    "--connect-broker requires --broker-url, GEMLATCH_BROKER_URL, or config.toml broker_url",
+                    "--connect-broker requires --broker-url, GEMRELAY_BROKER_URL, or config.toml broker_url",
                 )
             })?;
         let broker_fallback_url = cli
             .broker_fallback_url
-            .or_else(|| std::env::var("GEMLATCH_BROKER_FALLBACK_URL").ok())
+            .or_else(|| std::env::var("GEMRELAY_BROKER_FALLBACK_URL").ok())
             .or_else(|| user_cfg.broker_fallback_url.clone())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
         let client_id = cli
             .client_id
-            .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+            .or_else(|| std::env::var("GEMRELAY_CLIENT_ID").ok())
             .or_else(|| user_cfg.client_id.clone())
             .or_else(|| std::env::var("COMPUTERNAME").ok())
             .or_else(|| std::env::var("HOSTNAME").ok())
@@ -428,12 +428,12 @@ async fn run(cli: Cli) -> AppResult<()> {
             .unwrap_or_else(|| "workstation".to_owned());
         let mention = cli
             .mention
-            .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
+            .or_else(|| std::env::var("GEMRELAY_MENTION").ok())
             .or_else(|| user_cfg.mention.clone())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
         let workspace_hint = root.file_name().and_then(|s| s.to_str()).map(str::to_owned);
-        let tunnel_cfg = gemlatch::broker::AgentTunnelConfig {
+        let tunnel_cfg = gemrelay::broker::AgentTunnelConfig {
             broker_url: broker_url.clone(),
             broker_fallback_url,
             broker_token,
@@ -442,9 +442,9 @@ async fn run(cli: Cli) -> AppResult<()> {
             workspace_hint,
             local_port: address.port(),
             local_mcp_key,
-            max_inflight: gemlatch::broker::tunnel::DEFAULT_MAX_INFLIGHT,
+            max_inflight: gemrelay::broker::tunnel::DEFAULT_MAX_INFLIGHT,
         };
-        tokio::spawn(gemlatch::broker::run_agent_tunnel(
+        tokio::spawn(gemrelay::broker::run_agent_tunnel(
             tunnel_cfg,
             shutdown.clone(),
         ));
@@ -454,11 +454,11 @@ async fn run(cli: Cli) -> AppResult<()> {
     };
     if unrestricted_fs {
         eprintln!(
-            "WARNING: gemlatch --unrestricted-fs is ENABLED (absolute/cross-directory filesystem access; allowlist.toml and secret.key remain protected)"
+            "WARNING: gemrelay --unrestricted-fs is ENABLED (absolute/cross-directory filesystem access; allowlist.toml and secret.key remain protected)"
         );
     }
     eprintln!(
-        "gemlatch listening on {address}; tools={}; shell_exec={}; delegate={}; fs_mode={}; stateless Streamable HTTP; private path redacted",
+        "gemrelay listening on {address}; tools={}; shell_exec={}; delegate={}; fs_mode={}; stateless Streamable HTTP; private path redacted",
         tool_definitions_with_options(tool_options).len(),
         if allow_shell_exec {
             "enabled"
@@ -478,7 +478,7 @@ async fn run(cli: Cli) -> AppResult<()> {
     );
     if let Some((client_id, broker_url)) = reverse_tunnel_summary {
         eprintln!(
-            "gemlatch reverse MCP tunnel enabled: client_id={client_id}; broker={broker_url}"
+            "gemrelay reverse MCP tunnel enabled: client_id={client_id}; broker={broker_url}"
         );
     }
     axum::serve(
@@ -498,7 +498,7 @@ async fn run(cli: Cli) -> AppResult<()> {
 async fn main() {
     let cli = Cli::parse();
     let startup_cfg = load_user_config();
-    gemlatch::broker::set_default_cf_access(
+    gemrelay::broker::set_default_cf_access(
         startup_cfg.cf_access_client_id.as_deref(),
         startup_cfg.cf_access_client_secret.as_deref(),
     );
@@ -530,7 +530,7 @@ async fn main() {
                 Ok(p) => p,
                 Err(error) => {
                     let err = DelegateError::new(DelegateErrorKind::LocalError, error.to_string());
-                    eprintln!("gemlatch delegate: {}", err.message);
+                    eprintln!("gemrelay delegate: {}", err.message);
                     if format == OutputFormat::Json {
                         println!("{}", emit_error_json(&err));
                     }
@@ -540,17 +540,17 @@ async fn main() {
             let user_cfg = load_user_config();
             let mention = args
                 .mention
-                .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
+                .or_else(|| std::env::var("GEMRELAY_MENTION").ok())
                 .or_else(|| user_cfg.mention.clone());
             let ui_mode = args
                 .ui_mode
-                .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
+                .or_else(|| std::env::var("GEMRELAY_UI_MODE").ok())
                 .or_else(|| user_cfg.ui_mode.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let web_model_candidates = if !args.web_models.is_empty() {
                 parse_web_model_candidates(&args.web_models)
-            } else if let Ok(env_val) = std::env::var("GEMLATCH_WEB_MODEL") {
+            } else if let Ok(env_val) = std::env::var("GEMRELAY_WEB_MODEL") {
                 parse_web_model_candidates(&[env_val])
             } else if let Some(cfg_val) = user_cfg.web_model.clone() {
                 parse_web_model_candidates(&[cfg_val])
@@ -559,7 +559,7 @@ async fn main() {
             };
             let web_model_candidates = args
                 .task_reasoning
-                .filter(|reasoning| *reasoning != gemlatch::delegate::TaskReasoning::Auto)
+                .filter(|reasoning| *reasoning != gemrelay::delegate::TaskReasoning::Auto)
                 .map(|reasoning| vec![reasoning.web_model().to_owned()])
                 .unwrap_or(web_model_candidates);
             let ui_mode = if args.task_reasoning.is_some() {
@@ -570,12 +570,12 @@ async fn main() {
             let review_model_candidates = parse_web_model_candidates(&args.review_models);
             if args.isolate {
                 eprintln!(
-                    "gemlatch isolate: the checkout uses {}; it excludes uncommitted workspace changes.",
+                    "gemrelay isolate: the checkout uses {}; it excludes uncommitted workspace changes.",
                     args.base_ref.as_deref().unwrap_or("HEAD")
                 );
             }
             let managed = (args.isolate || args.detach).then(|| {
-                gemlatch::runtime_state::ManagedTaskRequest {
+                gemrelay::runtime_state::ManagedTaskRequest {
                     isolate: args.isolate,
                     base_ref: args.base_ref,
                     export_patch_only: args.export_patch_only,
@@ -602,7 +602,7 @@ async fn main() {
             .await;
             let client_id = args
                 .client_id
-                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| std::env::var("GEMRELAY_CLIENT_ID").ok())
                 .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
@@ -663,17 +663,17 @@ async fn main() {
             let user_cfg = load_user_config();
             let mention = args
                 .mention
-                .or_else(|| std::env::var("GEMLATCH_MENTION").ok())
+                .or_else(|| std::env::var("GEMRELAY_MENTION").ok())
                 .or_else(|| user_cfg.mention.clone());
             let ui_mode = args
                 .ui_mode
-                .or_else(|| std::env::var("GEMLATCH_UI_MODE").ok())
+                .or_else(|| std::env::var("GEMRELAY_UI_MODE").ok())
                 .or_else(|| user_cfg.ui_mode.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let web_model_candidates = if !args.web_models.is_empty() {
                 parse_web_model_candidates(&args.web_models)
-            } else if let Ok(env_val) = std::env::var("GEMLATCH_WEB_MODEL") {
+            } else if let Ok(env_val) = std::env::var("GEMRELAY_WEB_MODEL") {
                 parse_web_model_candidates(&[env_val])
             } else if let Some(cfg_val) = user_cfg.web_model.clone() {
                 parse_web_model_candidates(&[cfg_val])
@@ -682,7 +682,7 @@ async fn main() {
             };
             let web_model_candidates = args
                 .task_reasoning
-                .filter(|reasoning| *reasoning != gemlatch::delegate::TaskReasoning::Auto)
+                .filter(|reasoning| *reasoning != gemrelay::delegate::TaskReasoning::Auto)
                 .map(|reasoning| vec![reasoning.web_model().to_owned()])
                 .unwrap_or(web_model_candidates);
             let ui_mode = if args.task_reasoning.is_some() {
@@ -701,7 +701,7 @@ async fn main() {
             .await;
             let client_id = args
                 .client_id
-                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| std::env::var("GEMRELAY_CLIENT_ID").ok())
                 .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
@@ -785,7 +785,7 @@ async fn main() {
                 match raw.trim().parse::<SocketAddr>() {
                     Ok(addr) => addr,
                     Err(error) => {
-                        eprintln!("gemlatch broker: invalid bind in broker.toml '{raw}': {error}");
+                        eprintln!("gemrelay broker: invalid bind in broker.toml '{raw}': {error}");
                         std::process::exit(1);
                     }
                 }
@@ -794,17 +794,17 @@ async fn main() {
             };
             let raw_cidrs = if !args.allow_cidrs.is_empty() {
                 args.allow_cidrs
-            } else if let Ok(env_val) = std::env::var("GEMLATCH_BROKER_ALLOW_CIDRS")
+            } else if let Ok(env_val) = std::env::var("GEMRELAY_BROKER_ALLOW_CIDRS")
                 && !env_val.trim().is_empty()
             {
                 vec![env_val]
             } else {
                 file_cfg.allow_cidrs.unwrap_or_default()
             };
-            let allow_cidrs = match gemlatch::broker::parse_allow_cidrs(&raw_cidrs) {
+            let allow_cidrs = match gemrelay::broker::parse_allow_cidrs(&raw_cidrs) {
                 Ok(cidrs) => cidrs,
                 Err(error) => {
-                    eprintln!("gemlatch broker: invalid --allow-cidrs: {error}");
+                    eprintln!("gemrelay broker: invalid --allow-cidrs: {error}");
                     std::process::exit(1);
                 }
             };
@@ -838,7 +838,7 @@ async fn main() {
                 .selectors
                 .or(file_cfg.selectors)
                 .map(|p| expand_tilde(&p));
-            let config = gemlatch::broker::BrokerConfig {
+            let config = gemrelay::broker::BrokerConfig {
                 bind,
                 allow_cidrs,
                 cdp_port: args.cdp_port.or(file_cfg.cdp_port).unwrap_or(9222),
@@ -857,15 +857,15 @@ async fn main() {
                 notify_webhook: args.notify_webhook.or(file_cfg.notify_webhook),
                 novnc_url: args.novnc_url.or(file_cfg.novnc_url),
             };
-            if let Err(error) = gemlatch::broker::run_broker_server(config).await {
-                eprintln!("gemlatch broker: {error}");
+            if let Err(error) = gemrelay::broker::run_broker_server(config).await {
+                eprintln!("gemrelay broker: {error}");
                 std::process::exit(1);
             }
         }
         Some(Commands::Setup(args)) => {
             let res = setup_ui::run_setup_ui(args.port, args.no_open, args.output_dir).await;
             if let Err(error) = res {
-                eprintln!("gemlatch setup: {error}");
+                eprintln!("gemrelay setup: {error}");
                 std::process::exit(1);
             }
         }
@@ -875,19 +875,19 @@ async fn main() {
                 (None, Some(path)) => match std::fs::read_to_string(&path) {
                     Ok(content) if !content.trim().is_empty() => content,
                     Ok(_) => {
-                        eprintln!("gemlatch research: prompt file is empty");
+                        eprintln!("gemrelay research: prompt file is empty");
                         std::process::exit(1);
                     }
                     Err(err) => {
                         eprintln!(
-                            "gemlatch research: failed to read {}: {err}",
+                            "gemrelay research: failed to read {}: {err}",
                             path.display()
                         );
                         std::process::exit(1);
                     }
                 },
                 _ => {
-                    eprintln!("gemlatch research: provide --prompt <TEXT> or --prompt-file <PATH>");
+                    eprintln!("gemrelay research: provide --prompt <TEXT> or --prompt-file <PATH>");
                     std::process::exit(1);
                 }
             };
@@ -908,15 +908,15 @@ async fn main() {
             .await;
             let client_id = args
                 .client_id
-                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| std::env::var("GEMRELAY_CLIENT_ID").ok())
                 .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let format = match args.format {
-                CliFormat::Json => gemlatch::web_tools::WebToolOutputFormat::Json,
-                CliFormat::Markdown => gemlatch::web_tools::WebToolOutputFormat::Text,
+                CliFormat::Json => gemrelay::web_tools::WebToolOutputFormat::Json,
+                CliFormat::Markdown => gemrelay::web_tools::WebToolOutputFormat::Text,
             };
-            let code = gemlatch::web_tools::run_research(gemlatch::web_tools::ResearchOptions {
+            let code = gemrelay::web_tools::run_research(gemrelay::web_tools::ResearchOptions {
                 prompt,
                 output: args.output,
                 attachments: args.attachments,
@@ -940,16 +940,16 @@ async fn main() {
                 (None, Some(path)) => match std::fs::read_to_string(&path) {
                     Ok(content) if !content.trim().is_empty() => content,
                     Ok(_) => {
-                        eprintln!("gemlatch imagine: prompt file is empty");
+                        eprintln!("gemrelay imagine: prompt file is empty");
                         std::process::exit(1);
                     }
                     Err(err) => {
-                        eprintln!("gemlatch imagine: failed to read {}: {err}", path.display());
+                        eprintln!("gemrelay imagine: failed to read {}: {err}", path.display());
                         std::process::exit(1);
                     }
                 },
                 _ => {
-                    eprintln!("gemlatch imagine: provide --prompt <TEXT> or --prompt-file <PATH>");
+                    eprintln!("gemrelay imagine: provide --prompt <TEXT> or --prompt-file <PATH>");
                     std::process::exit(1);
                 }
             };
@@ -970,15 +970,15 @@ async fn main() {
             .await;
             let client_id = args
                 .client_id
-                .or_else(|| std::env::var("GEMLATCH_CLIENT_ID").ok())
+                .or_else(|| std::env::var("GEMRELAY_CLIENT_ID").ok())
                 .or_else(|| user_cfg.client_id.clone())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             let format = match args.format {
-                CliFormat::Json => gemlatch::web_tools::WebToolOutputFormat::Json,
-                CliFormat::Markdown => gemlatch::web_tools::WebToolOutputFormat::Text,
+                CliFormat::Json => gemrelay::web_tools::WebToolOutputFormat::Json,
+                CliFormat::Markdown => gemrelay::web_tools::WebToolOutputFormat::Text,
             };
-            let code = gemlatch::web_tools::run_imagine(gemlatch::web_tools::ImagineOptions {
+            let code = gemrelay::web_tools::run_imagine(gemrelay::web_tools::ImagineOptions {
                 prompt,
                 output: args.output,
                 output_dir: args.output_dir,
@@ -999,7 +999,7 @@ async fn main() {
         Some(Commands::Config { action }) => match action {
             ConfigAction::Import { bundle, client_id } => {
                 if let Err(error) = setup_ui::run_config_import(&bundle, client_id) {
-                    eprintln!("gemlatch config import: {error}");
+                    eprintln!("gemrelay config import: {error}");
                     std::process::exit(1);
                 }
             }
@@ -1011,7 +1011,7 @@ async fn main() {
             } => {
                 let json_output = matches!(format, DoctorCliFormat::Json);
                 if let Err(error) = setup_ui::run_chrome_profiles(profile_dir, json_output) {
-                    eprintln!("gemlatch chrome profiles: {error}");
+                    eprintln!("gemrelay chrome profiles: {error}");
                     std::process::exit(1);
                 }
             }
@@ -1033,7 +1033,7 @@ async fn main() {
                     url,
                     chrome_path,
                 ) {
-                    eprintln!("gemlatch chrome start: {error}");
+                    eprintln!("gemrelay chrome start: {error}");
                     std::process::exit(1);
                 }
             }
@@ -1087,7 +1087,7 @@ async fn main() {
                         .await
                     }
                     Err(error) => {
-                        eprintln!("gemlatch task submit: {error}");
+                        eprintln!("gemrelay task submit: {error}");
                         1
                     }
                 },
@@ -1096,7 +1096,7 @@ async fn main() {
         }
         None => {
             if let Err(error) = run(cli).await {
-                eprintln!("gemlatch: {error}");
+                eprintln!("gemrelay: {error}");
                 std::process::exit(1);
             }
         }

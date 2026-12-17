@@ -10,7 +10,7 @@ param(
     [switch]$RedactUrl,
     [ValidateSet('cloudflared', 'ngrok', 'auto')]
     [string]$Tunnel = 'auto',
-    [string]$NgrokDomain = $env:GEMLATCH_NGROK_DOMAIN,
+    [string]$NgrokDomain = $env:GEMRELAY_NGROK_DOMAIN,
     [ValidateSet('auto', 'http2', 'quic')]
     [string]$TunnelProtocol = 'auto',
     # Keep precheck verification enabled by default; set this only if one
@@ -28,10 +28,10 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $runtimeDir = Join-Path $repoRoot '.runtime'
 # Resolve the gateway from either a source build (target\release) or a portable
-# unzipped release where gemlatch.exe sits in the extraction root. The actual
+# unzipped release where gemrelay.exe sits in the extraction root. The actual
 # path is chosen below, after argument validation.
-$sourceBuildExe = Join-Path $repoRoot 'target\release\gemlatch.exe'
-$portableExe = Join-Path $repoRoot 'gemlatch.exe'
+$sourceBuildExe = Join-Path $repoRoot 'target\release\gemrelay.exe'
+$portableExe = Join-Path $repoRoot 'gemrelay.exe'
 $gatewayExe = $null
 $repoAllowlist = Join-Path $repoRoot 'allowlist.toml'
 $keyFile = Join-Path $runtimeDir 'secret.key'
@@ -43,7 +43,7 @@ $gatewayLog = Join-Path $runtimeDir 'gateway.log'
 $tunnelLog = Join-Path $runtimeDir 'tunnel.log'
 $tunnelStderrLog = Join-Path $runtimeDir 'tunnel.stderr.log'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$mutex = New-Object System.Threading.Mutex($false, 'Local\GemLatchGateway')
+$mutex = New-Object System.Threading.Mutex($false, 'Local\GemRelayGateway')
 $locked = $false
 $gatewayProcess = $null
 $tunnelProcess = $null
@@ -142,17 +142,17 @@ try {
     }
     $resolvedWorkspace = (Resolve-Path -LiteralPath $Workspace -ErrorAction Stop).ProviderPath
     # Prefer the source build output, then fall back to the portable layout
-    # (gemlatch.exe next to this script's parent folder).
+    # (gemrelay.exe next to this script's parent folder).
     if (Test-Path -LiteralPath $sourceBuildExe -PathType Leaf) {
         $gatewayExe = $sourceBuildExe
     } elseif (Test-Path -LiteralPath $portableExe -PathType Leaf) {
         $gatewayExe = $portableExe
     } else {
-        throw ("Could not find the gemlatch executable. Looked for:`n" +
+        throw ("Could not find the gemrelay executable. Looked for:`n" +
             "  - $sourceBuildExe (source build)`n" +
             "  - $portableExe (portable / unzipped release)`n" +
             "Build it with: cargo build --release`n" +
-            "Or download a prebuilt release from https://github.com/DicSeek/gemlatch/releases/latest and unzip it here.")
+            "Or download a prebuilt release from https://github.com/workautomate/gemrelay/releases/latest and unzip it here.")
     }
     if (-not (Test-Path -LiteralPath $repoAllowlist -PathType Leaf)) {
         throw "Missing allowlist.toml in repository root: $repoAllowlist"
@@ -180,16 +180,16 @@ try {
     }
     if ($resolvedTunnel -eq 'ngrok') {
         if ($null -eq $ngrokExe) {
-            throw ("ngrok was not found in PATH or the GemLatch root folder ($repoRoot).`n" +
+            throw ("ngrok was not found in PATH or the GemRelay root folder ($repoRoot).`n" +
                 "Install it with: winget install Ngrok.Ngrok`n" +
                 "Then configure your token: ngrok config add-authtoken <your-token>`n" +
-                "Or place ngrok.exe in the GemLatch root folder and retry.")
+                "Or place ngrok.exe in the GemRelay root folder and retry.")
         }
     } else {
         if ($null -eq $cloudflaredExe) {
-            throw ("cloudflared was not found in PATH or the GemLatch root folder ($repoRoot).`n" +
+            throw ("cloudflared was not found in PATH or the GemRelay root folder ($repoRoot).`n" +
                 "On Windows, install it with: winget install Cloudflare.cloudflared`n" +
-                "Or place cloudflared.exe in the GemLatch root folder and retry.")
+                "Or place cloudflared.exe in the GemRelay root folder and retry.")
         }
         if ((Test-Path "$env:USERPROFILE\.cloudflared\config.yml") -or (Test-Path "$env:USERPROFILE\.cloudflared\config.yaml")) {
             throw 'Quick Tunnel conflicts with a user .cloudflared/config.yml or config.yaml. Do not delete it; use a Named Tunnel or move it explicitly.'
@@ -214,7 +214,7 @@ try {
     $allowlistArg = $repoAllowlist
     if ($resolvedRepoRoot -ieq $resolvedWorkspace.TrimEnd('\') -or $repoAllowlist.StartsWith($workspacePrefix, [StringComparison]::OrdinalIgnoreCase)) {
         # Copy allowlist.toml to $env:TEMP so it stays strictly outside --root.
-        $runtimeAllowlist = Join-Path $env:TEMP 'gemlatch-allowlist.toml'
+        $runtimeAllowlist = Join-Path $env:TEMP 'gemrelay-allowlist.toml'
         Copy-Item -LiteralPath $repoAllowlist -Destination $runtimeAllowlist -Force
         $allowlistArg = $runtimeAllowlist
     }

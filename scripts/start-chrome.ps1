@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [int]$CdpPort = 9222,
-    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemrelay-chrome-profile'),
     [string]$ProfileName = '',
     [switch]$PickProfile,
     [switch]$ListProfiles,
@@ -354,5 +354,5 @@ if ($WaitForLogin) {
     Write-Host 'Next steps:' -ForegroundColor Cyan
     Write-Host '  1. Sign in to your Google account in that Chrome window and set UI language to English (US).'
     Write-Host "  2. Start the broker: .\scripts\start-broker.ps1 -CdpPort $CdpPort"
-    Write-Host "  3. Or run the self-healing watchdog: .\scripts\watch-gemlatch.ps1 -CdpPort $CdpPort"
+    Write-Host "  3. Or run the self-healing watchdog: .\scripts\watch-gemrelay.ps1 -CdpPort $CdpPort"
 }

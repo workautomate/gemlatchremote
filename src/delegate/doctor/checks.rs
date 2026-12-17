@@ -118,7 +118,7 @@ fn gateway_check(port: u16, health: &Result<HealthResponse, String>) -> DoctorCh
             Fail,
             format!("gateway returned status='{}' on 127.0.0.1:{port}", h.status),
             Some(format!(
-                "Restart gemlatch gateway on port {port} (e.g. .\\scripts\\start.ps1 -Workspace <dir> -EnableDelegate)."
+                "Restart gemrelay gateway on port {port} (e.g. .\\scripts\\start.ps1 -Workspace <dir> -EnableDelegate)."
             )),
         ),
         Err(err) => check(
@@ -126,7 +126,7 @@ fn gateway_check(port: u16, health: &Result<HealthResponse, String>) -> DoctorCh
             Fail,
             format!("unreachable on 127.0.0.1:{port}: {err}"),
             Some(format!(
-                "Start the gateway first: .\\scripts\\start.ps1 -Workspace <dir> -EnableDelegate (or gemlatch --root <dir> --port {port} --enable-delegate)."
+                "Start the gateway first: .\\scripts\\start.ps1 -Workspace <dir> -EnableDelegate (or gemrelay --root <dir> --port {port} --enable-delegate)."
             )),
         ),
     }
@@ -185,7 +185,7 @@ fn delegate_mode_check(
 fn cdp_launch_hint(cdp_port: u16) -> String {
     format!(
         "On Windows, run .\\scripts\\start-chrome.ps1 -CdpPort {cdp_port}. Chrome 136+ requires a dedicated --user-data-dir. Manual PowerShell launch: \
-$chrome = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${{env:ProgramFiles(x86)}}\\Google\\Chrome\\Application\\chrome.exe\", \"$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object {{ Test-Path $_ }} | Select-Object -First 1; & $chrome --remote-debugging-port={cdp_port} --user-data-dir=\"$env:LOCALAPPDATA\\gemlatch-chrome-profile\" (macOS: open -na \"Google Chrome\" --args --remote-debugging-port={cdp_port} --user-data-dir=\"$HOME/.gemlatch-chrome-profile\"; Linux: google-chrome --remote-debugging-port={cdp_port} --user-data-dir=\"$HOME/.gemlatch-chrome-profile\")"
+$chrome = @(\"$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe\", \"${{env:ProgramFiles(x86)}}\\Google\\Chrome\\Application\\chrome.exe\", \"$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe\") | Where-Object {{ Test-Path $_ }} | Select-Object -First 1; & $chrome --remote-debugging-port={cdp_port} --user-data-dir=\"$env:LOCALAPPDATA\\gemrelay-chrome-profile\" (macOS: open -na \"Google Chrome\" --args --remote-debugging-port={cdp_port} --user-data-dir=\"$HOME/.gemrelay-chrome-profile\"; Linux: google-chrome --remote-debugging-port={cdp_port} --user-data-dir=\"$HOME/.gemrelay-chrome-profile\")"
     )
 }
 
@@ -386,7 +386,7 @@ fn append_broker_checks(
                 Fail,
                 format!("cannot reach remote broker at {url}: {err}"),
                 Some(
-                    "Verify `gemlatch broker` is running on the Chrome host, network/Tailscale routing is active, and --broker-token matches broker.token."
+                    "Verify `gemrelay broker` is running on the Chrome host, network/Tailscale routing is active, and --broker-token matches broker.token."
                         .into(),
                 ),
             ));

@@ -1,5 +1,5 @@
-//! Shared JSON wire protocol between `gemlatch broker` (Chrome host)
-//! and `gemlatch delegate --broker-url ...` (workstation).
+//! Shared JSON wire protocol between `gemrelay broker` (Chrome host)
+//! and `gemrelay delegate --broker-url ...` (workstation).
 
 use std::collections::BTreeMap;
 

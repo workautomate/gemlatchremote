@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 chcp 65001 >nul
 
-rem GemLatch Windows double-click launcher.
+rem GemRelay Windows double-click launcher.
 rem Ships in the extraction root of the Windows release and calls scripts\start.ps1.
 
 set "RUNTIME_DIR=%~dp0.runtime"
@@ -16,7 +16,7 @@ if exist "%LAST_FILE%" (
 )
 
 echo ============================================
-echo   GemLatch - Gemini Web MCP Gateway Launcher
+echo   GemRelay - Gemini Web MCP Gateway Launcher
 echo ============================================
 echo.
 
@@ -67,7 +67,7 @@ if not exist "%~dp0scripts\start.ps1" (
 )
 
 echo.
-echo 正在启动 GemLatch，工作区:
+echo 正在启动 GemRelay，工作区:
 echo     %WORKSPACE%
 echo.
 echo 启动成功后，完整私密 MCP URL 会写入 .runtime\current-mcp-url.txt 并复制到剪贴板。

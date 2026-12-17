@@ -4,10 +4,10 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use gemlatch::delegate::MAX_COMPACT_REPORT_BYTES;
-use gemlatch::delegate::TaskReasoning;
-use gemlatch::install_rule::{RuleAgent, RuleLanguage, RuleScope};
-use gemlatch::task_bus::{
+use gemrelay::delegate::MAX_COMPACT_REPORT_BYTES;
+use gemrelay::delegate::TaskReasoning;
+use gemrelay::install_rule::{RuleAgent, RuleLanguage, RuleScope};
+use gemrelay::task_bus::{
     DEFAULT_ACCEPTANCE_TIMEOUT_SEC, DEFAULT_MAX_ACCEPTANCE_RETRIES, TaskTemplate,
 };
 
@@ -55,42 +55,42 @@ pub(super) struct Cli {
     #[arg(long)]
     pub(super) allow_broad_read_root: bool,
     /// Age-based retention window in hours for pre-write snapshots (default 72; 0 disables TTL pruning).
-    #[arg(long, default_value_t = gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS)]
+    #[arg(long, default_value_t = gemrelay::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS)]
     pub(super) snapshot_retention_hours: u64,
     /// Disable pattern-based text redaction for this gateway invocation.
     #[arg(long)]
     pub(super) no_redact: bool,
     #[arg(long)]
     pub(super) rotate_key: bool,
-    /// Establish an outbound reverse WebSocket MCP tunnel to a remote `gemlatch broker`
+    /// Establish an outbound reverse WebSocket MCP tunnel to a remote `gemrelay broker`
     /// so Gemini Web can reach this gateway via the broker's `/mcp/<hub_key>` URL without a per-workstation cloudflared tunnel.
     #[arg(long)]
     pub(super) connect_broker: bool,
-    /// Remote Chrome Broker URL for `--connect-broker` (or GEMLATCH_BROKER_URL env / config.toml).
+    /// Remote Chrome Broker URL for `--connect-broker` (or GEMRELAY_BROKER_URL env / config.toml).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
-    /// Optional fallback remote Chrome Broker URL for `--connect-broker` (or GEMLATCH_BROKER_FALLBACK_URL env / config.toml).
+    /// Optional fallback remote Chrome Broker URL for `--connect-broker` (or GEMRELAY_BROKER_FALLBACK_URL env / config.toml).
     #[arg(long)]
     pub(super) broker_fallback_url: Option<String>,
-    /// Bearer token for `--connect-broker` (or GEMLATCH_BROKER_TOKEN env / config.toml).
+    /// Bearer token for `--connect-broker` (or GEMRELAY_BROKER_TOKEN env / config.toml).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
     /// Path to a file containing the remote Chrome Broker Bearer token for `--connect-broker`.
     #[arg(long)]
     pub(super) broker_token_file: Option<PathBuf>,
-    /// Logical workstation identifier announced to the broker reverse tunnel (or GEMLATCH_CLIENT_ID env / config.toml).
+    /// Logical workstation identifier announced to the broker reverse tunnel (or GEMRELAY_CLIENT_ID env / config.toml).
     #[arg(long)]
     pub(super) client_id: Option<String>,
-    /// Optional Gemini Web `@mention` name associated with this workstation (or GEMLATCH_MENTION env / config.toml).
+    /// Optional Gemini Web `@mention` name associated with this workstation (or GEMRELAY_MENTION env / config.toml).
     #[arg(long)]
     pub(super) mention: Option<String>,
-    /// Structured log level: off, error, warn, info, debug, trace (env: GEMLATCH_LOG).
+    /// Structured log level: off, error, warn, info, debug, trace (env: GEMRELAY_LOG).
     #[arg(long, global = true, value_enum)]
     pub(super) log_level: Option<CliLogLevel>,
-    /// Optional rotating log file path (env: GEMLATCH_LOG_FILE).
+    /// Optional rotating log file path (env: GEMRELAY_LOG_FILE).
     #[arg(long, global = true, value_name = "PATH")]
     pub(super) log_file: Option<PathBuf>,
-    /// Max size in MiB before rotating --log-file (default 10; 0 disables rotation; env: GEMLATCH_LOG_MAX_MB).
+    /// Max size in MiB before rotating --log-file (default 10; 0 disables rotation; env: GEMRELAY_LOG_MAX_MB).
     #[arg(long, global = true, value_name = "MB")]
     pub(super) log_max_mb: Option<u64>,
 }
@@ -106,19 +106,19 @@ pub(super) enum CliLogLevel {
 }
 
 impl CliLogLevel {
-    pub(super) const fn to_log_level(self) -> gemlatch::logging::LogLevel {
+    pub(super) const fn to_log_level(self) -> gemrelay::logging::LogLevel {
         match self {
-            Self::Off => gemlatch::logging::LogLevel::Off,
-            Self::Error => gemlatch::logging::LogLevel::Error,
-            Self::Warn => gemlatch::logging::LogLevel::Warn,
-            Self::Info => gemlatch::logging::LogLevel::Info,
-            Self::Debug => gemlatch::logging::LogLevel::Debug,
-            Self::Trace => gemlatch::logging::LogLevel::Trace,
+            Self::Off => gemrelay::logging::LogLevel::Off,
+            Self::Error => gemrelay::logging::LogLevel::Error,
+            Self::Warn => gemrelay::logging::LogLevel::Warn,
+            Self::Info => gemrelay::logging::LogLevel::Info,
+            Self::Debug => gemrelay::logging::LogLevel::Debug,
+            Self::Trace => gemrelay::logging::LogLevel::Trace,
         }
     }
 }
 
-pub(super) fn parse_read_root_arg(raw: &str) -> Result<gemlatch::sandbox::ReadRootSpec, String> {
+pub(super) fn parse_read_root_arg(raw: &str) -> Result<gemrelay::sandbox::ReadRootSpec, String> {
     if raw.is_empty() {
         return Err("--read-root value cannot be empty".into());
     }
@@ -132,12 +132,12 @@ pub(super) fn parse_read_root_arg(raw: &str) -> Result<gemlatch::sandbox::ReadRo
         if alias.is_empty() || dir.is_empty() {
             return Err(format!("invalid --read-root '{raw}': expected alias=DIR"));
         }
-        return Ok(gemlatch::sandbox::ReadRootSpec {
+        return Ok(gemrelay::sandbox::ReadRootSpec {
             alias: Some(alias.to_owned()),
             path: PathBuf::from(dir),
         });
     }
-    Ok(gemlatch::sandbox::ReadRootSpec {
+    Ok(gemrelay::sandbox::ReadRootSpec {
         alias: None,
         path: PathBuf::from(raw),
     })
@@ -176,7 +176,7 @@ pub(super) enum Commands {
     },
     /// Diagnose the local gateway, public tunnel, Chrome CDP, and Gemini Web readiness.
     Doctor(DoctorArgs),
-    /// Install a GemLatch delegation rule for Antigravity, Claude Code, or Cursor.
+    /// Install a GemRelay delegation rule for Antigravity, Claude Code, or Cursor.
     InstallRule(InstallRuleArgs),
     /// Run a dedicated remote Chrome CDP broker on the Chrome host.
     Broker(BrokerArgs),
@@ -186,7 +186,7 @@ pub(super) enum Commands {
     Imagine(ImagineArgs),
     /// Launch the loopback-only Web Configuration UI (Windows & Linux, Cloudflare-first).
     Setup(SetupArgs),
-    /// Manage workstation configuration (e.g. import a pairing bundle from `gemlatch setup`).
+    /// Manage workstation configuration (e.g. import a pairing bundle from `gemrelay setup`).
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -202,7 +202,7 @@ pub(super) enum Commands {
 pub(super) enum ChromeAction {
     /// Scan and list Chrome profiles inside a dedicated `--user-data-dir`.
     Profiles {
-        /// Dedicated Chrome `--user-data-dir` path (defaults to the platform GemLatch profile dir).
+        /// Dedicated Chrome `--user-data-dir` path (defaults to the platform GemRelay profile dir).
         #[arg(long)]
         profile_dir: Option<PathBuf>,
         /// Output format: text or json.
@@ -214,7 +214,7 @@ pub(super) enum ChromeAction {
         /// Loopback Chrome CDP port (default 9222).
         #[arg(long, default_value_t = 9222)]
         cdp_port: u16,
-        /// Dedicated Chrome `--user-data-dir` path (defaults to the platform GemLatch profile dir).
+        /// Dedicated Chrome `--user-data-dir` path (defaults to the platform GemRelay profile dir).
         #[arg(long)]
         profile_dir: Option<PathBuf>,
         /// Chrome `--profile-directory` name inside `--user-data-dir` (e.g. `Default`, `Profile 1`).
@@ -237,9 +237,9 @@ pub(super) enum ChromeAction {
 
 #[derive(Subcommand)]
 pub(super) enum ConfigAction {
-    /// Import a `gemlatch1:...` pairing bundle into `~/.config/gemlatch/config.toml` and `broker.token`.
+    /// Import a `gemrelay1:...` pairing bundle into `~/.config/gemrelay/config.toml` and `broker.token`.
     Import {
-        /// Pairing bundle string (`gemlatch1:<base64url>`).
+        /// Pairing bundle string (`gemrelay1:<base64url>`).
         bundle: String,
         /// Optional workstation client_id override (defaults to existing value or hostname).
         #[arg(long)]
@@ -262,14 +262,14 @@ pub(super) struct SetupArgs {
 
 #[derive(Args)]
 pub(super) struct BrokerArgs {
-    /// Optional declarative broker.toml configuration file (env: GEMLATCH_BROKER_CONFIG).
+    /// Optional declarative broker.toml configuration file (env: GEMRELAY_BROKER_CONFIG).
     /// CLI flags and environment variables override values from this file.
     #[arg(long, value_name = "PATH")]
     pub(super) config: Option<PathBuf>,
     /// Listen address for the broker (default 127.0.0.1:3007; use 0.0.0.0:3007 with --allow-cidrs for LAN + local tunnel).
     #[arg(long)]
     pub(super) bind: Option<SocketAddr>,
-    /// Allowed client IP/CIDR blocks for non-loopback direct connections (e.g. 192.168.0.0/16,10.0.0.0/8; or GEMLATCH_BROKER_ALLOW_CIDRS env). Loopback is always allowed.
+    /// Allowed client IP/CIDR blocks for non-loopback direct connections (e.g. 192.168.0.0/16,10.0.0.0/8; or GEMRELAY_BROKER_ALLOW_CIDRS env). Loopback is always allowed.
     #[arg(long = "allow-cidrs", value_delimiter = ',')]
     pub(super) allow_cidrs: Vec<String>,
     /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host (default 9222).
@@ -336,13 +336,13 @@ pub(super) struct ResearchArgs {
     /// Optional TOML file overriding built-in Gemini Web DOM selectors.
     #[arg(long)]
     pub(super) selectors: Option<PathBuf>,
-    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    /// Optional remote Chrome Broker URL (or GEMRELAY_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
     /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable.
     #[arg(long)]
     pub(super) broker_fallback_url: Option<String>,
-    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    /// Bearer token for the remote Chrome Broker (or GEMRELAY_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
     /// Path to a file containing the remote Chrome Broker Bearer token.
@@ -388,13 +388,13 @@ pub(super) struct ImagineArgs {
     /// Optional TOML file overriding built-in Gemini Web DOM selectors.
     #[arg(long)]
     pub(super) selectors: Option<PathBuf>,
-    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    /// Optional remote Chrome Broker URL (or GEMRELAY_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
     /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable.
     #[arg(long)]
     pub(super) broker_fallback_url: Option<String>,
-    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    /// Bearer token for the remote Chrome Broker (or GEMRELAY_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
     /// Path to a file containing the remote Chrome Broker Bearer token.
@@ -410,7 +410,7 @@ pub(super) struct InstallRuleArgs {
     #[arg(long, value_enum)]
     pub(super) agent: RuleAgent,
     /// Gemini Web tool mention, with or without a leading @.
-    #[arg(long, default_value = "gemlatch")]
+    #[arg(long, default_value = "gemrelay")]
     pub(super) mention: String,
     #[arg(long, value_enum, default_value = "zh")]
     pub(super) lang: RuleLanguage,
@@ -452,7 +452,7 @@ pub(super) enum DoctorCliFormat {
 
 #[derive(Args)]
 pub(super) struct DoctorArgs {
-    /// Local gemlatch gateway port.
+    /// Local gemrelay gateway port.
     #[arg(long, default_value_t = 3006)]
     pub(super) port: u16,
     /// Local Chrome DevTools Protocol (CDP) port.
@@ -467,13 +467,13 @@ pub(super) struct DoctorArgs {
     /// Skip delegate and Chrome CDP checks (verify the Mode 1 gateway and tunnel).
     #[arg(long)]
     pub(super) skip_cdp: bool,
-    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    /// Optional remote Chrome Broker URL (or GEMRELAY_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
-    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMLATCH_BROKER_FALLBACK_URL env).
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMRELAY_BROKER_FALLBACK_URL env).
     #[arg(long)]
     pub(super) broker_fallback_url: Option<String>,
-    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    /// Bearer token for the remote Chrome Broker (or GEMRELAY_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
     /// Path to a file containing the remote Chrome Broker Bearer token.
@@ -565,19 +565,19 @@ pub(super) struct DelegateArgs {
     /// Optional review feedback for --continue rework rounds.
     #[arg(long)]
     pub(super) review_feedback: Option<String>,
-    /// Local gemlatch gateway port.
+    /// Local gemrelay gateway port.
     #[arg(long, default_value_t = 3006)]
     pub(super) port: u16,
     /// Local Chrome DevTools Protocol (CDP) port.
     #[arg(long, default_value_t = 9222)]
     pub(super) cdp_port: u16,
-    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    /// Optional remote Chrome Broker URL (or GEMRELAY_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
-    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMLATCH_BROKER_FALLBACK_URL env).
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMRELAY_BROKER_FALLBACK_URL env).
     #[arg(long)]
     pub(super) broker_fallback_url: Option<String>,
-    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    /// Bearer token for the remote Chrome Broker (or GEMRELAY_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
     /// Path to a file containing the remote Chrome Broker Bearer token.
@@ -586,13 +586,13 @@ pub(super) struct DelegateArgs {
     /// Logical workstation identifier sent to the remote Chrome Broker.
     #[arg(long)]
     pub(super) client_id: Option<String>,
-    /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMLATCH_MENTION env).
+    /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMRELAY_MENTION env).
     #[arg(long)]
     pub(super) mention: Option<String>,
-    /// Required Gemini Web UI mode (e.g. "task" or "chat"; or GEMLATCH_UI_MODE env). Fails closed if unmet.
+    /// Required Gemini Web UI mode (e.g. "task" or "chat"; or GEMRELAY_UI_MODE env). Fails closed if unmet.
     #[arg(long)]
     pub(super) ui_mode: Option<String>,
-    /// Required Gemini Web model name(s), comma-separated or repeatable (e.g. "Hydrogen,Pro"; or GEMLATCH_WEB_MODEL env). Fails closed if none match.
+    /// Required Gemini Web model name(s), comma-separated or repeatable (e.g. "Hydrogen,Pro"; or GEMRELAY_WEB_MODEL env). Fails closed if none match.
     #[arg(long = "web-model")]
     pub(super) web_models: Vec<String>,
     /// Reasoning level for Gemini Web Task mode (auto, everyday=Hydrogen, deep=Neon).
@@ -616,7 +616,7 @@ pub(super) struct DelegateArgs {
     /// Disable the one-time report_task_done reminder for write tasks.
     #[arg(long)]
     pub(super) no_nudge: bool,
-    /// Opt into parsing a matching-task_id GEMLATCH_DONE text sentinel as fallback (blocked when acceptance_commands are configured).
+    /// Opt into parsing a matching-task_id GEMRELAY_DONE text sentinel as fallback (blocked when acceptance_commands are configured).
     #[arg(long)]
     pub(super) allow_text_sentinel: bool,
     /// Output format on stdout.
@@ -653,19 +653,19 @@ pub(super) struct DelegateBatchArgs {
     /// Path to JSON batch manifest file.
     #[arg(long)]
     pub(super) batch_file: PathBuf,
-    /// Local gemlatch gateway port.
+    /// Local gemrelay gateway port.
     #[arg(long, default_value_t = 3006)]
     pub(super) port: u16,
     /// Local Chrome DevTools Protocol (CDP) port.
     #[arg(long, default_value_t = 9222)]
     pub(super) cdp_port: u16,
-    /// Optional remote Chrome Broker URL (or GEMLATCH_BROKER_URL env).
+    /// Optional remote Chrome Broker URL (or GEMRELAY_BROKER_URL env).
     #[arg(long)]
     pub(super) broker_url: Option<String>,
-    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMLATCH_BROKER_FALLBACK_URL env).
+    /// Optional fallback remote Chrome Broker URL when --broker-url is unreachable (or GEMRELAY_BROKER_FALLBACK_URL env).
     #[arg(long)]
     pub(super) broker_fallback_url: Option<String>,
-    /// Bearer token for the remote Chrome Broker (or GEMLATCH_BROKER_TOKEN env).
+    /// Bearer token for the remote Chrome Broker (or GEMRELAY_BROKER_TOKEN env).
     #[arg(long)]
     pub(super) broker_token: Option<String>,
     /// Path to a file containing the remote Chrome Broker Bearer token.
@@ -674,13 +674,13 @@ pub(super) struct DelegateBatchArgs {
     /// Logical workstation identifier sent to the remote Chrome Broker.
     #[arg(long)]
     pub(super) client_id: Option<String>,
-    /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMLATCH_MENTION env).
+    /// Custom MCP App name to @-mention in a new Gemini Web chat (or GEMRELAY_MENTION env).
     #[arg(long)]
     pub(super) mention: Option<String>,
-    /// Default Gemini Web UI mode (or GEMLATCH_UI_MODE env).
+    /// Default Gemini Web UI mode (or GEMRELAY_UI_MODE env).
     #[arg(long)]
     pub(super) ui_mode: Option<String>,
-    /// Default candidate Gemini Web model(s), comma-separated or repeatable (or GEMLATCH_WEB_MODEL env).
+    /// Default candidate Gemini Web model(s), comma-separated or repeatable (or GEMRELAY_WEB_MODEL env).
     #[arg(long = "web-model")]
     pub(super) web_models: Vec<String>,
     /// Default reasoning level for Gemini Web Task mode (auto, everyday=Hydrogen, deep=Neon).

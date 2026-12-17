@@ -1,7 +1,7 @@
 //! Small timestamp compatibility layer backed by maintained Jiff primitives.
 //!
 //! Persisted timestamps retain the existing RFC 3339 representation. This is
-//! intentionally limited to the formats used by GemLatch, not a general date API.
+//! intentionally limited to the formats used by GemRelay, not a general date API.
 use std::marker::PhantomData;
 use std::ops::{Add, Sub};
 use std::str::FromStr;

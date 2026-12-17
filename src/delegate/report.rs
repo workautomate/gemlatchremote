@@ -366,7 +366,7 @@ pub(super) fn update_persisted_full_report(compact: &mut DelegateReport) {
     };
     if let Err(err) = update_managed_full_report(path, compact) {
         let blocker = format!("Could not update report at {}: {err}", path.display());
-        eprintln!("gemlatch delegate: {blocker}");
+        eprintln!("gemrelay delegate: {blocker}");
         compact.blockers.insert(0, blocker);
     }
 }
@@ -448,7 +448,7 @@ fn persist_with_recovery(
         Err(err) => err,
     };
     let blocker = format!("Could not save report to {}: {err}", requested.display());
-    eprintln!("gemlatch delegate: {blocker}");
+    eprintln!("gemrelay delegate: {blocker}");
     report.blockers.insert(0, blocker);
     if !report.partial_output {
         return false;
@@ -465,7 +465,7 @@ fn persist_with_recovery(
 
     let mut recover_in_temp = || {
         let dir = tempfile::Builder::new()
-            .prefix("gemlatch-recovery-")
+            .prefix("gemrelay-recovery-")
             .tempdir()?;
         write_full_report(report, &dir.path().join("report.json"))?;
         let _ = dir.keep();
@@ -473,7 +473,7 @@ fn persist_with_recovery(
     };
     if let Err(err) = recover_in_temp() {
         let blocker = format!("Could not save a temporary recovery report: {err}");
-        eprintln!("gemlatch delegate: {blocker}");
+        eprintln!("gemrelay delegate: {blocker}");
         report.blockers.push(blocker);
     }
     false
@@ -738,7 +738,7 @@ pub(super) fn emit_report(report: &DelegateReport, format: OutputFormat, max_std
         }
         OutputFormat::Markdown => {
             let mut out = format!(
-                "## GemLatch Delegate Report (`{}`)\n- **Status**: `{:?}` (exit={})\n- **Duration**: {} ms\n- **MCP calls**: {}\n",
+                "## GemRelay Delegate Report (`{}`)\n- **Status**: `{:?}` (exit={})\n- **Duration**: {} ms\n- **MCP calls**: {}\n",
                 report.task_id,
                 report.status,
                 report.exit_code,

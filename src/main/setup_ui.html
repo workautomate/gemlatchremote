@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>GemLatch 配置中心 / Setup Studio</title>
+<title>GemRelay 配置中心 / Setup Studio</title>
 <style>
   :root {
     --bg: #0f172a;
@@ -214,7 +214,7 @@
 <body>
 <header>
   <div class="brand">
-    <h1>GemLatch 配置中心</h1>
+    <h1>GemRelay 配置中心</h1>
     <span class="pill">Cloudflare-First</span>
     <span id="modeBadge" class="pill ok">Loopback Local API</span>
   </div>
@@ -303,7 +303,7 @@
         <div class="field">
           <label for="h_token" data-i18n="lbl_broker_token">Broker 256-bit Bearer Token（43 字符）</label>
           <div class="row">
-            <input id="h_token" class="grow" type="text" placeholder="留空将由 gemlatch broker 首次启动自动生成" oninput="renderAll()" />
+            <input id="h_token" class="grow" type="text" placeholder="留空将由 gemrelay broker 首次启动自动生成" oninput="renderAll()" />
             <button type="button" onclick="generateBrokerToken()" data-i18n="btn_gen_token">一键生成密钥</button>
           </div>
           <div class="hint" data-i18n="hint_broker_token">此密钥会同步填入配套的开发机 config.toml 中，避免手工复制出错。</div>
@@ -312,15 +312,15 @@
         <div class="field">
           <label for="h_hub_mcp_key">Reverse MCP Hub 密钥（独立 43 字符 hub_mcp_key，仅用于 Gemini Web 回调）</label>
           <div class="row">
-            <input id="h_hub_mcp_key" class="grow" type="text" placeholder="留空将由 gemlatch broker 首次启动自动生成 hub-mcp.key" oninput="renderAll()" />
+            <input id="h_hub_mcp_key" class="grow" type="text" placeholder="留空将由 gemrelay broker 首次启动自动生成 hub-mcp.key" oninput="renderAll()" />
             <button type="button" onclick="generateHubMcpKey()">生成 Hub 密钥</button>
           </div>
-          <div class="hint">与 Broker Token 双密钥隔离：开发机不保存此密钥，仅用于拼接唯一固定的 <code>@gemlatch</code> MCP URL。</div>
+          <div class="hint">与 Broker Token 双密钥隔离：开发机不保存此密钥，仅用于拼接唯一固定的 <code>@gemrelay</code> MCP URL。</div>
         </div>
 
         <div class="field">
-          <label for="h_gemlatch_bin" data-i18n="lbl_gemlatch_bin">gemlatch 可执行文件路径</label>
-          <input id="h_gemlatch_bin" type="text" oninput="renderAll()" />
+          <label for="h_gemrelay_bin" data-i18n="lbl_gemrelay_bin">gemrelay 可执行文件路径</label>
+          <input id="h_gemrelay_bin" type="text" oninput="renderAll()" />
         </div>
 
         <div class="field">
@@ -393,7 +393,7 @@
           <div class="row">
             <div class="field grow">
               <label for="cf_tunnel_name" data-i18n="lbl_cf_name">Tunnel 名称</label>
-              <input id="cf_tunnel_name" type="text" value="gemlatch-broker" oninput="renderAll()" />
+              <input id="cf_tunnel_name" type="text" value="gemrelay-broker" oninput="renderAll()" />
             </div>
             <div class="field grow">
               <label for="cf_tunnel_id" data-i18n="lbl_cf_id">Tunnel UUID</label>
@@ -472,10 +472,10 @@
       <pre class="code" id="artifactCode"></pre>
       <div id="hostSaveResult" class="status-box hidden"></div>
 
-      <h3>Gemini Web 唯一固定 <code>@gemlatch</code> MCP URL（Reverse MCP Hub）</h3>
+      <h3>Gemini Web 唯一固定 <code>@gemrelay</code> MCP URL（Reverse MCP Hub）</h3>
       <div class="row">
         <input id="hubMcpUrlPreview" class="grow" type="text" readonly placeholder="请先填写或点击「生成 Hub 密钥」生成独立 hub_mcp_key" />
-        <button class="primary" onclick="copyText(val('hubMcpUrlPreview'))">复制 @gemlatch URL</button>
+        <button class="primary" onclick="copyText(val('hubMcpUrlPreview'))">复制 @gemrelay URL</button>
       </div>
       <div class="hint" id="hubMcpByClientHint">多开发机并发时也可按设备前缀路由：<code>&lt;broker_url&gt;/mcp/by-client/&lt;client_id&gt;/&lt;hub_mcp_key&gt;</code>。</div>
 
@@ -484,7 +484,7 @@
         <input id="pairingCmdPreview" class="grow" type="text" readonly placeholder="请先填写或点击「一键生成密钥」生成 Broker Token" />
         <button class="primary" onclick="copyText(val('pairingCmdPreview'))">复制配对命令</button>
       </div>
-      <div class="hint">开发机执行该命令后会自动创建 <code>0600</code> 权限的 <code>broker.token</code> 并更新 <code>~/.config/gemlatch/config.toml</code>（含 Cloudflare Access 凭据）。</div>
+      <div class="hint">开发机执行该命令后会自动创建 <code>0600</code> 权限的 <code>broker.token</code> 并更新 <code>~/.config/gemrelay/config.toml</code>（含 Cloudflare Access 凭据）。</div>
     </div>
 
     <div class="card">
@@ -518,7 +518,7 @@
         </div>
         <div class="field">
           <label for="w_broker_token_file">broker_token_file（推荐：从受保护文件读取）</label>
-          <input id="w_broker_token_file" type="text" placeholder="~/.config/gemlatch/broker.token" oninput="renderWorkstation()" />
+          <input id="w_broker_token_file" type="text" placeholder="~/.config/gemrelay/broker.token" oninput="renderWorkstation()" />
         </div>
         <div class="row">
           <div class="field grow">
@@ -586,7 +586,7 @@
         </div>
         <div class="field">
           <label for="w_log_file">log_file（开发机日志轮转路径）</label>
-          <input id="w_log_file" type="text" placeholder="~/.local/share/gemlatch/logs/client.log" oninput="renderWorkstation()" />
+          <input id="w_log_file" type="text" placeholder="~/.local/share/gemrelay/logs/client.log" oninput="renderWorkstation()" />
         </div>
 
         <h3 data-i18n="sec_ws_preview">生成的 config.toml 预览</h3>
@@ -647,7 +647,7 @@
 <div id="toast" class="toast"></div>
 
 <script>
-const CSRF_TOKEN = "__GEMLATCH_CSRF__";
+const CSRF_TOKEN = "__GEMRELAY_CSRF__";
 let currentLang = "zh";
 let hostOs = "windows";
 let detected = null;
@@ -723,22 +723,22 @@ function switchTab(name) {
 
 function applyOsDefaults(os) {
   if (os === "windows") {
-    document.getElementById("h_gemlatch_bin").value = (detected && detected.os === "windows" && detected.exe_path) || "C:\\gemlatch\\gemlatch.exe";
-    document.getElementById("h_profile_dir").value = (detected && detected.os === "windows" && detected.default_profile_dir) || "%LOCALAPPDATA%\\gemlatch-chrome-profile";
+    document.getElementById("h_gemrelay_bin").value = (detected && detected.os === "windows" && detected.exe_path) || "C:\\gemrelay\\gemrelay.exe";
+    document.getElementById("h_profile_dir").value = (detected && detected.os === "windows" && detected.default_profile_dir) || "%LOCALAPPDATA%\\gemrelay-chrome-profile";
     document.getElementById("h_token_file").value = ".runtime\\broker.token";
     document.getElementById("h_hub_mcp_key_file").value = ".runtime\\hub-mcp.key";
     document.getElementById("h_state_dir").value = ".runtime\\broker";
-    document.getElementById("h_log_dir").value = (detected && detected.os === "windows" && detected.default_log_dir) || "%LOCALAPPDATA%\\gemlatch\\logs";
+    document.getElementById("h_log_dir").value = (detected && detected.os === "windows" && detected.default_log_dir) || "%LOCALAPPDATA%\\gemrelay\\logs";
     document.getElementById("cf_token_file").value = ".runtime\\cloudflared.token";
     document.getElementById("cf_creds_file").value = "%USERPROFILE%\\.cloudflared\\00000000-0000-0000-0000-000000000000.json";
   } else {
-    document.getElementById("h_gemlatch_bin").value = (detected && detected.os !== "windows" && detected.exe_path) || "/usr/local/bin/gemlatch";
-    document.getElementById("h_profile_dir").value = (detected && detected.os !== "windows" && detected.default_profile_dir) || "$HOME/.gemlatch-chrome-profile";
-    document.getElementById("h_token_file").value = "$HOME/.local/share/gemlatch/broker.token";
-    document.getElementById("h_hub_mcp_key_file").value = "$HOME/.local/share/gemlatch/hub-mcp.key";
-    document.getElementById("h_state_dir").value = "$HOME/.local/share/gemlatch/broker";
-    document.getElementById("h_log_dir").value = (detected && detected.os !== "windows" && detected.default_log_dir) || "$HOME/.local/share/gemlatch/logs";
-    document.getElementById("cf_token_file").value = "$HOME/.config/gemlatch/cloudflared.token";
+    document.getElementById("h_gemrelay_bin").value = (detected && detected.os !== "windows" && detected.exe_path) || "/usr/local/bin/gemrelay";
+    document.getElementById("h_profile_dir").value = (detected && detected.os !== "windows" && detected.default_profile_dir) || "$HOME/.gemrelay-chrome-profile";
+    document.getElementById("h_token_file").value = "$HOME/.local/share/gemrelay/broker.token";
+    document.getElementById("h_hub_mcp_key_file").value = "$HOME/.local/share/gemrelay/hub-mcp.key";
+    document.getElementById("h_state_dir").value = "$HOME/.local/share/gemrelay/broker";
+    document.getElementById("h_log_dir").value = (detected && detected.os !== "windows" && detected.default_log_dir) || "$HOME/.local/share/gemrelay/logs";
+    document.getElementById("cf_token_file").value = "$HOME/.config/gemrelay/cloudflared.token";
     document.getElementById("cf_creds_file").value = "/etc/cloudflared/00000000-0000-0000-0000-000000000000.json";
   }
 }
@@ -783,7 +783,7 @@ function buildHostArtifacts() {
   const ttl = parseInt(val("h_ttl") || "600", 10);
   const brokerToken = val("h_token");
   const hubMcpKey = val("h_hub_mcp_key");
-  const binPath = val("h_gemlatch_bin") || (hostOs === "windows" ? "gemlatch.exe" : "gemlatch");
+  const binPath = val("h_gemrelay_bin") || (hostOs === "windows" ? "gemrelay.exe" : "gemrelay");
   const profileDir = val("h_profile_dir");
   const profileName = val("h_profile_name");
   const tokenFile = val("h_token_file");
@@ -799,7 +799,7 @@ function buildHostArtifacts() {
   const cfHost = val("cf_hostname") || "broker.example.com";
   const cfToken = val("cf_token");
   const cfTokenFile = val("cf_token_file");
-  const cfTunnelName = val("cf_tunnel_name") || "gemlatch-broker";
+  const cfTunnelName = val("cf_tunnel_name") || "gemrelay-broker";
   const cfTunnelId = val("cf_tunnel_id") || "00000000-0000-0000-0000-000000000000";
   const cfCredsFile = val("cf_creds_file");
   const cfAccessId = val("cf_access_id");
@@ -809,8 +809,8 @@ function buildHostArtifacts() {
   const list = [];
 
   const brokerTomlLines = [
-    "# GemLatch Broker declarative configuration (single source of truth)",
-    "# Usage: gemlatch broker --config ./broker.toml",
+    "# GemRelay Broker declarative configuration (single source of truth)",
+    "# Usage: gemrelay broker --config ./broker.toml",
     `bind = ${JSON.stringify(bindAddr)}`,
     `cdp_port = ${cdpPort}`,
     `token_file = ${JSON.stringify(tokenFile)}`,
@@ -840,7 +840,7 @@ function buildHostArtifacts() {
       `  -MaxLogMB ${logMaxMb}`,
       `  -BrokerLogLevel '${logLevel}'`
     ];
-    if (binPath) watchArgs.push(`  -GemlatchBin '${binPath}'`);
+    if (binPath) watchArgs.push(`  -GemrelayBin '${binPath}'`);
     if (cfMode === "token") {
       watchArgs.push(`  -CloudflaredTokenFile '${cfTokenFile}'`);
     } else if (cfMode === "named") {
@@ -851,10 +851,10 @@ function buildHostArtifacts() {
 
     const psStart = [
       "#requires -Version 5.1",
-      "# Generated by GemLatch Setup Studio (Windows Chrome Host + Cloudflare)",
+      "# Generated by GemRelay Setup Studio (Windows Chrome Host + Cloudflare)",
       "$ErrorActionPreference = 'Stop'",
       "",
-      ".\\scripts\\watch-gemlatch.ps1 `",
+      ".\\scripts\\watch-gemrelay.ps1 `",
       watchArgs.join(" `\n")
     ].join("\n");
     list.push({ name: "run-broker-host.ps1", label: "Windows 启动脚本 (.ps1)", content: psStart, secret: false, executable: false });
@@ -867,7 +867,7 @@ function buildHostArtifacts() {
       `  -LogDir '${logDir}'`,
       `  -BrokerLogLevel '${logLevel}'`
     ];
-    if (binPath) taskArgs.push(`  -GemlatchBin '${binPath}'`);
+    if (binPath) taskArgs.push(`  -GemrelayBin '${binPath}'`);
     if (cfMode === "token") taskArgs.push(`  -CloudflaredTokenFile '${cfTokenFile}'`);
     if (cfMode === "named") taskArgs.push(`  -CloudflaredTunnelName '${cfTunnelName}'`);
 
@@ -878,19 +878,19 @@ function buildHostArtifacts() {
       taskArgs.join(" `\n"),
       "",
       "# Start immediately after registration:",
-      "Start-ScheduledTask -TaskName 'GemLatchBrokerWatchdog'"
+      "Start-ScheduledTask -TaskName 'GemRelayBrokerWatchdog'"
     ].join("\n");
     list.push({ name: "install-broker-autostart.ps1", label: "Windows 开机自启注册 (.ps1)", content: psTask, secret: false, executable: false });
   } else {
     const systemdUnit = [
       "[Unit]",
-      "Description=GemLatch Remote Chrome CDP Broker",
+      "Description=GemRelay Remote Chrome CDP Broker",
       "After=network-online.target",
       "Wants=network-online.target",
       "",
       "[Service]",
       "Type=simple",
-      `ExecStart=${binPath} broker --config %h/.config/gemlatch/broker.toml`,
+      `ExecStart=${binPath} broker --config %h/.config/gemrelay/broker.toml`,
       "Restart=always",
       "RestartSec=5",
       "NoNewPrivileges=true",
@@ -898,18 +898,18 @@ function buildHostArtifacts() {
       "[Install]",
       "WantedBy=default.target"
     ].join("\n");
-    list.push({ name: "gemlatch-broker.service", label: "Linux systemd 服务", content: systemdUnit, secret: false, executable: false });
+    list.push({ name: "gemrelay-broker.service", label: "Linux systemd 服务", content: systemdUnit, secret: false, executable: false });
 
     const deploySh = [
       "#!/usr/bin/env bash",
-      "# Generated by GemLatch Setup Studio (Linux Chrome Host + Cloudflare)",
+      "# Generated by GemRelay Setup Studio (Linux Chrome Host + Cloudflare)",
       "set -euo pipefail",
       "",
-      `mkdir -p "${logDir}" "${stateDir}" "$HOME/.config/gemlatch" "$HOME/.config/systemd/user"`,
-      "cp ./broker.toml \"$HOME/.config/gemlatch/broker.toml\"",
-      "cp ./gemlatch-broker.service \"$HOME/.config/systemd/user/gemlatch-broker.service\"",
+      `mkdir -p "${logDir}" "${stateDir}" "$HOME/.config/gemrelay" "$HOME/.config/systemd/user"`,
+      "cp ./broker.toml \"$HOME/.config/gemrelay/broker.toml\"",
+      "cp ./gemrelay-broker.service \"$HOME/.config/systemd/user/gemrelay-broker.service\"",
       "systemctl --user daemon-reload",
-      "systemctl --user enable --now gemlatch-broker.service",
+      "systemctl --user enable --now gemrelay-broker.service",
       "",
       "# Start dedicated Chrome CDP (127.0.0.1 only):",
       profileName
@@ -929,7 +929,7 @@ function buildHostArtifacts() {
 
   if (cfMode === "named") {
     const cfYaml = [
-      `# Cloudflare Named Tunnel config for GemLatch Broker`,
+      `# Cloudflare Named Tunnel config for GemRelay Broker`,
       `tunnel: ${cfTunnelId}`,
       `credentials-file: ${cfCredsFile}`,
       "",
@@ -956,14 +956,14 @@ function buildHostArtifacts() {
     : "";
 
   const wsLines = [
-    "# Matching Workstation config (~/.config/gemlatch/config.toml)",
+    "# Matching Workstation config (~/.config/gemrelay/config.toml)",
     `broker_url = "${primaryUrl}"`
   ];
   if (fallbackUrl) wsLines.push(`broker_fallback_url = "${fallbackUrl}"`);
   if (brokerToken) {
     wsLines.push(`broker_token = "${brokerToken}"`);
   } else {
-    wsLines.push(`# broker_token_file = "~/.config/gemlatch/broker.token"`);
+    wsLines.push(`# broker_token_file = "~/.config/gemrelay/broker.token"`);
   }
   if (cfAccessId) wsLines.push(`cf_access_client_id = ${JSON.stringify(cfAccessId)}`);
   if (cfAccessSecret) wsLines.push(`cf_access_client_secret = ${JSON.stringify(cfAccessSecret)}`);
@@ -1000,7 +1000,7 @@ function buildHostArtifacts() {
       let binStr = "";
       bytes.forEach(b => { binStr += String.fromCharCode(b); });
       const b64url = btoa(binStr).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-      pairingInput.value = `gemlatch config import "gemlatch1:${b64url}"`;
+      pairingInput.value = `gemrelay config import "gemrelay1:${b64url}"`;
     } else {
       pairingInput.value = "";
     }
@@ -1029,7 +1029,7 @@ function selectArtifact(idx) {
 }
 
 function renderWorkstation() {
-  const lines = ["# GemLatch Workstation config (~/.config/gemlatch/config.toml)"];
+  const lines = ["# GemRelay Workstation config (~/.config/gemrelay/config.toml)"];
   const strField = (k, id) => {
     const v = val(id);
     if (v) lines.push(`${k} = ${JSON.stringify(v)}`);
@@ -1063,7 +1063,7 @@ function renderGateway() {
   if (document.getElementById("g_delegate").checked) flags.push("--enable-delegate");
   if (document.getElementById("g_image").checked) flags.push("--enable-read-image");
   if (document.getElementById("g_unrestricted").checked) flags.push("--unrestricted-fs");
-  const exe = hostOs === "windows" ? "gemlatch.exe" : "gemlatch";
+  const exe = hostOs === "windows" ? "gemrelay.exe" : "gemrelay";
   const out = [
     `# 1. 启动本地 MCP 网关 (仅绑定 127.0.0.1:${port}):`,
     `${exe} ${flags.join(" ")}`,
@@ -1102,7 +1102,7 @@ async function apiPost(path, body) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-GemLatch-Setup-Token": CSRF_TOKEN
+      "X-GemRelay-Setup-Token": CSRF_TOKEN
     },
     body: JSON.stringify(body)
   });
@@ -1154,7 +1154,7 @@ async function detectEnv() {
   } catch (_) {
     document.getElementById("modeBadge").textContent = "Offline Preview Mode";
     document.getElementById("modeBadge").className = "pill warn";
-    el.textContent = "当前为纯静态离线预览模式（通过 gemlatch setup 启动可开启自动检测与一键保存）。";
+    el.textContent = "当前为纯静态离线预览模式（通过 gemrelay setup 启动可开启自动检测与一键保存）。";
     applyOsDefaults(hostOs);
   }
   renderAll();

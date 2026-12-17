@@ -762,7 +762,7 @@ impl ServerHandler for McpServer {
         }
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::V_2025_11_25)
-            .with_server_info(Implementation::new("gemlatch", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("gemrelay", env!("CARGO_PKG_VERSION")))
             .with_instructions(instructions)
     }
 

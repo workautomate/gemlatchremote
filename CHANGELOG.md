@@ -1,5 +1,9 @@
 # Changelog / 更新说明
 
+## [Unreleased]
+
+- **Project Renamed to GemRelay (`gemrelay`) / 项目正式更名为 GemRelay（`gemrelay`）**: Renamed the crate, CLI binary, environment variable prefix (`GEMRELAY_*`), pairing bundle prefix (`gemrelay1:`), config/profile paths (`~/.config/gemrelay`, `gemrelay-chrome-profile`), delegation rule filenames (`gemrelay-delegation.md`), Windows watchdog script (`scripts/watch-gemrelay.ps1`), release archive names (`gemrelay-<tag>-<platform>`), and all active documentation from `GemLatch` / `gemlatchremote` to `GemRelay` (`gemrelay`). Preserved original upstream attribution to `DicSeek/gemlatch` in `NOTICE` and `README.md`. / 将 crate、CLI 二进制名、环境变量前缀（`GEMRELAY_*`）、配对码前缀（`gemrelay1:`）、配置与 Chrome Profile 路径、委派规则文件名、Windows 看门狗脚本（`scripts/watch-gemrelay.ps1`）、四平台发布包名及全部活跃文档统一更名为 `GemRelay`（`gemrelay`），并在 `NOTICE` 与 `README.md` 保留上游 `DicSeek/gemlatch` 归属声明。
+
 ## 0.8.2 (2026-12-16)
 
 - **Bundled Documentation & Packaging Sync / 发布归档文档全量同步（PR #47）**: Repackages all 4 release archives (`windows-x86_64`, `linux-x86_64`, `linux-aarch64`, `macos-aarch64`) with the updated `README.md` and `docs/*.md` covering Reverse MCP Hub (`--connect-broker`), native `reqwest` rustls HTTP/2, Setup Studio & `config import`, dedicated Chrome profile discovery (`gemlatch chrome`), snapshot TTL retention, and dynamic `/local/read-roots`. / 重新打包四平台发布归档，使压缩包内 `README.md` 与 `docs/*.md` 与仓库主页完全同步，完整覆盖 Reverse MCP Hub、原生 `reqwest` rustls HTTP/2、Setup Studio 与单行配对、专用 Chrome 多 Profile 选择、快照 TTL 清理及动态只读挂载说明。

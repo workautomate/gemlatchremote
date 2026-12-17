@@ -2,9 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use gemlatch::delegate::worktree;
-use gemlatch::redact::{RedactionConfig, Redactor};
-use gemlatch::runtime_state::{Isolation, Lease, RuntimeState};
+use gemrelay::delegate::worktree;
+use gemrelay::redact::{RedactionConfig, Redactor};
+use gemrelay::runtime_state::{Isolation, Lease, RuntimeState};
 use tempfile::{TempDir, tempdir};
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -50,7 +50,7 @@ impl Fixture {
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-qm", "base"]);
         let runtime = RuntimeState::open(dir.path(), 36991).unwrap();
-        let task_id = gemlatch::runtime_state::new_managed_id();
+        let task_id = gemrelay::runtime_state::new_managed_id();
         let repo_root = fs::canonicalize(&root).unwrap();
         let worktree_path = fs::canonicalize(dir.path()).unwrap().join("isolated");
         let lease = Lease {
@@ -62,11 +62,11 @@ impl Fixture {
                 .map(|s| worktree_path.join(s))
                 .unwrap_or_else(|| worktree_path.clone()),
             worker_pid: None,
-            expires_at: gemlatch::clock::Utc::now(),
+            expires_at: gemrelay::clock::Utc::now(),
             isolation: Some(Isolation {
                 repo_root,
                 worktree_path,
-                branch: format!("gemlatch/{task_id}"),
+                branch: format!("gemrelay/{task_id}"),
                 base: git(&root, &["rev-parse", "HEAD"]),
                 export_patch_only: patch_only,
                 cargo_target_dir: None,
@@ -110,7 +110,7 @@ async fn failed_mixed_binary_changes_round_trip_and_cleanup_revalidates() {
         &[
             "apply",
             "--binary",
-            gemlatch::sandbox::strip_verbatim_prefix(&patch)
+            gemrelay::sandbox::strip_verbatim_prefix(&patch)
                 .to_str()
                 .unwrap(),
         ],
@@ -221,7 +221,7 @@ async fn secret_patch_is_diagnostic_and_raw_binary_patch_only_is_recoverable() {
         &[
             "apply",
             "--binary",
-            gemlatch::sandbox::strip_verbatim_prefix(result.delivery_patch_path.unwrap())
+            gemrelay::sandbox::strip_verbatim_prefix(result.delivery_patch_path.unwrap())
                 .to_str()
                 .unwrap(),
         ],

@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gemlatch::state::WorkspaceLedger;
-use gemlatch::tools::*;
+use gemrelay::state::WorkspaceLedger;
+use gemrelay::tools::*;
 use tempfile::{TempDir, tempdir};
 use tokio_util::sync::CancellationToken;
 
@@ -89,7 +89,7 @@ async fn external_reads_redact_before_slicing_and_patch_checks_original_hash() {
         &workspace.config,
         false,
         vec![],
-        vec![gemlatch::sandbox::ReadRootSpec {
+        vec![gemrelay::sandbox::ReadRootSpec {
             alias: Some("fixtures".into()),
             path: external,
         }],
@@ -585,7 +585,7 @@ async fn shell_exec_is_safe_by_default_and_opt_in_exposes_it() {
 #[cfg(windows)]
 #[tokio::test]
 async fn shell_tool_returns_json_and_persists_audit_on_success_failure_timeout() {
-    use gemlatch::shell::Shell;
+    use gemrelay::shell::Shell;
     let (workspace, tools) = Workspace::with_shell();
     fs::create_dir(workspace.root.join("中文目录")).unwrap();
     for (shell, command, timeout, expected, timed_out) in [
@@ -642,7 +642,7 @@ async fn shell_tool_returns_json_and_persists_audit_on_success_failure_timeout()
 #[cfg(not(windows))]
 #[test]
 fn ledger_accepts_and_persists_a_shell_audit_record() {
-    use gemlatch::state::CommandRecord;
+    use gemrelay::state::CommandRecord;
     let (workspace, _) = Workspace::new(None);
     let mut ledger = WorkspaceLedger::load(&workspace.root).unwrap();
     ledger

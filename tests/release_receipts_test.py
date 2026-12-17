@@ -17,12 +17,12 @@ SPEC.loader.exec_module(ARCHIVE)
 
 class ReleaseReceiptTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="gemlatch-receipts-")
+        self.directory = tempfile.TemporaryDirectory(prefix="gemrelay-receipts-")
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         for platform in ("windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-aarch64"):
             extension = "zip" if platform.startswith("windows") else "tar.gz"
-            name = f"gemlatch-v0.6.6-{platform}.{extension}"
+            name = f"gemrelay-v0.6.6-{platform}.{extension}"
             content = platform.encode()
             (self.root / name).write_bytes(content)
             (self.root / f"{platform}.verified.json").write_text(json.dumps({
@@ -84,7 +84,7 @@ class ReleaseReceiptTests(unittest.TestCase):
 
 class SourceStateTests(unittest.TestCase):
     def test_tracks_staged_untracked_and_ignored_files(self):
-        with tempfile.TemporaryDirectory(prefix="gemlatch-source-state-") as directory:
+        with tempfile.TemporaryDirectory(prefix="gemrelay-source-state-") as directory:
             root = Path(directory)
 
             def git(*arguments):
