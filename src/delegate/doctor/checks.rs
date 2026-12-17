@@ -885,7 +885,10 @@ mod tests {
         let json = serde_json::to_value(report).unwrap();
         assert_eq!(json["tunnel"]["active"], true);
         assert_eq!(json["tunnel"]["provider"], "reverse_mcp_hub");
-        assert_eq!(json["tunnel"]["public_origin"], "https://broker.example.org");
+        assert_eq!(
+            json["tunnel"]["public_origin"],
+            "https://broker.example.org"
+        );
         assert_eq!(json["tunnel"]["source"], "broker_health");
     }
 }
