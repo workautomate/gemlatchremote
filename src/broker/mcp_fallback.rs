@@ -120,9 +120,8 @@ pub fn try_handle_fallback(
             Some("2025-03-26") => "2025-03-26",
             _ => "2025-11-25",
         };
-        let instructions = format!(
-            "{SERVER_INSTRUCTIONS} [full mode: shell_exec enabled]{DELEGATE_INSTRUCTIONS}"
-        );
+        let instructions =
+            format!("{SERVER_INSTRUCTIONS} [full mode: shell_exec enabled]{DELEGATE_INSTRUCTIONS}");
         let session_id = generate_fallback_session_id();
         let payload = json!({
             "jsonrpc": "2.0",
@@ -352,8 +351,7 @@ mod tests {
         let call_body = Bytes::from_static(
             br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workspace_snapshot","arguments":{}}}"#,
         );
-        let resp =
-            try_handle_fallback("POST", &headers, &call_body, Some(&offline_err())).unwrap();
+        let resp = try_handle_fallback("POST", &headers, &call_body, Some(&offline_err())).unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
             .await

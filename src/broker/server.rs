@@ -2645,37 +2645,19 @@ mod tests {
 
     #[tokio::test]
     async fn reverse_mcp_hub_serves_complete_handshake_when_zero_agents_connected() {
-        use axum::body::{Body, Bytes};
-        use crate::broker::{AgentTunnelConfig, run_agent_tunnel};
-        use tokio_util::sync::CancellationToken;
-
         let dir = tempfile::tempdir().unwrap();
         let token_file = dir.path().join("broker.token");
-        let hub_key_file = dir.path().join("hub-mcp.key");
-        let config = BrokerConfig {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            allow_cidrs: Vec::new(),
-            cdp_port: 9222,
-            cdp_ports: Vec::new(),
-            warm_pool_size: 0,
-            token_file: token_file.clone(),
-            hub_mcp_key_file: hub_key_file.clone(),
-            state_dir: dir.path().to_path_buf(),
-            selectors_path: None,
-            max_concurrency: 1,
-            default_ttl_sec: 60,
-            notify_webhook: None,
-            novnc_url: None,
-        };
-        let (broker_addr, broker_srv) = spawn_broker(config).await;
-        let broker_token = std::fs::read_to_string(&token_file)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let hub_key = std::fs::read_to_string(&hub_key_file)
-            .unwrap()
-            .trim()
-            .to_owned();
+        let (broker_app, broker_token, hub_key) =
+            test_broker_router_with_hub(dir.path(), &token_file);
+        let broker_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broker_addr = broker_listener.local_addr().unwrap();
+        let broker_srv = tokio::spawn(async move {
+            let _ = axum::serve(
+                broker_listener,
+                broker_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
 
         let http = reqwest::Client::new();
         let mcp_url = format!("http://{broker_addr}/mcp/{hub_key}");
@@ -2695,7 +2677,8 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(sid.starts_with(super::super::mcp_fallback::HUB_FALLBACK_SESSION_PREFIX));
-        let init_json: serde_json::Value = init_resp.json().await.unwrap();
+        let init_json: serde_json::Value =
+            serde_json::from_str(&init_resp.text().await.unwrap()).unwrap();
         assert_eq!(init_json["result"]["serverInfo"]["name"], "gemrelay");
 
         let notif_resp = http
@@ -2717,7 +2700,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(list_resp.status(), StatusCode::OK);
-        let list_json: serde_json::Value = list_resp.json().await.unwrap();
+        let list_json: serde_json::Value =
+            serde_json::from_str(&list_resp.text().await.unwrap()).unwrap();
         let tools = list_json["result"]["tools"].as_array().unwrap();
         assert!(tools.len() >= 15);
         assert!(tools.iter().any(|t| t["name"] == "workspace_snapshot"));
@@ -2732,46 +2716,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(call_offline.status(), StatusCode::OK);
-        let call_json: serde_json::Value = call_offline.json().await.unwrap();
+        let call_json: serde_json::Value =
+            serde_json::from_str(&call_offline.text().await.unwrap()).unwrap();
         assert_eq!(call_json["result"]["isError"], true);
 
         let mcp_app = Router::new().route(
             "/mcp/{secret_key}",
-            post(|body: Bytes| async move {
+            post(|body: axum::body::Bytes| async move {
                 Response::builder()
                     .status(StatusCode::OK)
                     .header("content-type", "application/json")
                     .header("mcp-session-id", "sess-live-1")
-                    .body(Body::from(format!(
+                    .body(axum::body::Body::from(format!(
                         r#"{{"live":true,"len":{}}}"#,
                         body.len()
                     )))
                     .unwrap()
             }),
         );
-        let mcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mcp_port = mcp_listener.local_addr().unwrap().port();
         let mcp_srv = tokio::spawn(async move {
-            axum::serve(mcp_listener, mcp_app).await.unwrap();
+            let _ = axum::serve(mcp_listener, mcp_app).await;
         });
 
         let shutdown = CancellationToken::new();
-        let tunnel_cfg = AgentTunnelConfig {
+        let tunnel_cfg = crate::broker::AgentTunnelConfig {
             broker_url: format!("http://{broker_addr}"),
             broker_fallback_url: None,
             broker_token: broker_token.clone(),
             client_id: "pc-late-join".to_owned(),
             mention: None,
             workspace_hint: Some("demo".to_owned()),
-            local_mcp_port: mcp_port,
+            local_port: mcp_port,
             local_mcp_key: "local_test_key".to_owned(),
             max_inflight: 8,
         };
-        let tunnel_task = tokio::spawn(run_agent_tunnel(tunnel_cfg, shutdown.clone()));
+        let tunnel_task = tokio::spawn(crate::broker::run_agent_tunnel(
+            tunnel_cfg,
+            shutdown.clone(),
+        ));
         let client = BrokerClient::new(&format!("http://{broker_addr}"), &broker_token).unwrap();
         let mut connected = false;
         for _ in 0..40 {
-            if let Ok(h) = client.health(Duration::from_secs(2)).await
+            if let Ok(h) = client.health(Duration::from_secs(5)).await
                 && h.connected_agents
                     .iter()
                     .any(|a| a.client_id == "pc-late-join")
