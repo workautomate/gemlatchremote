@@ -125,8 +125,12 @@ pub struct BrokerConfig {
     pub bind: SocketAddr,
     /// Optional IP/CIDR allowlist restricting non-loopback direct TCP peers (loopback is always allowed).
     pub allow_cidrs: Vec<IpCidr>,
-    /// Loopback Chrome CDP port on the Chrome host.
+    /// Primary loopback Chrome CDP port on the Chrome host.
     pub cdp_port: u16,
+    /// Optional multi-Chrome CDP port pool (defaults to `[cdp_port]` when empty).
+    pub cdp_ports: Vec<u16>,
+    /// Number of pre-warmed `gemini.google.com/app` tabs kept ready in the background (0 disables).
+    pub warm_pool_size: usize,
     /// Path to the 43-char URL-safe base64 256-bit Bearer token file (auto-created with 0600 if missing).
     pub token_file: PathBuf,
     /// Path to the 43-char URL-safe base64 256-bit Reverse MCP Hub path key (auto-created with 0600 if missing).
@@ -145,11 +149,29 @@ pub struct BrokerConfig {
     pub novnc_url: Option<String>,
 }
 
+impl BrokerConfig {
+    /// Return the deduplicated, non-empty list of loopback Chrome CDP ports for this broker.
+    pub fn effective_cdp_ports(&self) -> Vec<u16> {
+        let mut out = Vec::new();
+        for &p in &self.cdp_ports {
+            if p > 0 && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        if out.is_empty() {
+            out.push(self.cdp_port);
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct BrokerFileConfig {
     pub bind: Option<String>,
     pub allow_cidrs: Option<Vec<String>>,
     pub cdp_port: Option<u16>,
+    pub cdp_ports: Option<Vec<u16>>,
+    pub warm_pool_size: Option<usize>,
     pub token_file: Option<PathBuf>,
     pub hub_mcp_key_file: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,

@@ -196,6 +196,10 @@ pub struct BrokerHealthResponse {
     pub log_level: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connected_agents: Vec<ConnectedAgentSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cdp_ports: Vec<u16>,
+    #[serde(default)]
+    pub warm_tabs_ready: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

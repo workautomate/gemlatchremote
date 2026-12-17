@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -217,17 +217,21 @@ struct InflightRequest {
 }
 
 #[derive(Default)]
-struct RegistryInner {
-    agents: HashMap<String, ConnectedAgent>,
+struct RoutingState {
     last_active_client_id: Option<String>,
     mcp_session_routes: HashMap<String, SessionRoute>,
-    inflight: HashMap<String, InflightRequest>,
 }
 
 /// Thread-safe registry of connected workstation WebSocket tunnels and in-flight MCP requests.
+///
+/// Uses fine-grained sharded locks (`agents` RwLock, `routing` RwLock, `inflight` Mutex) and
+/// never holds two locks simultaneously so high-concurrency MCP dispatches never contend with
+/// response chunk streaming or health checks.
 #[derive(Default)]
 pub struct AgentRegistry {
-    inner: Mutex<RegistryInner>,
+    agents: RwLock<HashMap<String, ConnectedAgent>>,
+    routing: RwLock<RoutingState>,
+    inflight: Mutex<HashMap<String, InflightRequest>>,
 }
 
 struct AgentConnectionGuard {
@@ -254,8 +258,8 @@ impl AgentRegistry {
         if trimmed.is_empty() {
             return;
         }
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.last_active_client_id = Some(trimmed.to_owned());
+        let mut routing = self.routing.write().unwrap_or_else(|e| e.into_inner());
+        routing.last_active_client_id = Some(trimmed.to_owned());
     }
 
     /// Serve a single upgraded workstation WebSocket connection until close or timeout.
@@ -478,8 +482,8 @@ impl AgentRegistry {
         let now = unix_now();
 
         let replaced_conn_id = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = inner.agents.insert(
+            let mut agents = self.agents.write().unwrap_or_else(|e| e.into_inner());
+            let prev = agents.insert(
                 client_id.clone(),
                 ConnectedAgent {
                     connection_id: connection_id.clone(),
@@ -499,11 +503,14 @@ impl AgentRegistry {
                     tx,
                 },
             );
-            if inner.last_active_client_id.is_none() {
-                inner.last_active_client_id = Some(client_id.clone());
-            }
             prev.map(|old| old.connection_id)
         };
+        {
+            let mut routing = self.routing.write().unwrap_or_else(|e| e.into_inner());
+            if routing.last_active_client_id.is_none() {
+                routing.last_active_client_id = Some(client_id.clone());
+            }
+        }
 
         if let Some(old_conn) = replaced_conn_id {
             self.fail_inflight_for_connection(
@@ -527,13 +534,12 @@ impl AgentRegistry {
 
     fn unregister_agent(&self, client_id: &str, connection_id: &str) {
         let removed = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner
-                .agents
+            let mut agents = self.agents.write().unwrap_or_else(|e| e.into_inner());
+            if agents
                 .get(client_id)
                 .is_some_and(|a| a.connection_id == connection_id)
             {
-                inner.agents.remove(client_id);
+                agents.remove(client_id);
                 true
             } else {
                 false
@@ -554,15 +560,14 @@ impl AgentRegistry {
 
     fn fail_inflight_for_connection(&self, connection_id: &str, status: StatusCode, message: &str) {
         let failed: Vec<InflightRequest> = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let ids: Vec<String> = inner
-                .inflight
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = inflight
                 .iter()
                 .filter(|(_, req)| req.connection_id == connection_id)
                 .map(|(k, _)| k.clone())
                 .collect();
             ids.into_iter()
-                .filter_map(|id| inner.inflight.remove(&id))
+                .filter_map(|id| inflight.remove(&id))
                 .collect()
         };
         for mut req in failed {
@@ -579,9 +584,8 @@ impl AgentRegistry {
 
     /// Snapshot of currently connected workstation agents for `/broker/v1/health`.
     pub fn list_agents(&self) -> Vec<ConnectedAgentSummary> {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out: Vec<ConnectedAgentSummary> = inner
-            .agents
+        let agents = self.agents.read().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<ConnectedAgentSummary> = agents
             .values()
             .map(|a| ConnectedAgentSummary {
                 client_id: a.client_id.clone(),
@@ -603,15 +607,10 @@ impl AgentRegistry {
         mcp_session_id: Option<&str>,
         active_session_clients: &[String],
     ) -> Result<String, (StatusCode, &'static str, String)> {
-        let now = unix_now();
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.mcp_session_routes.retain(|_, route| {
-            now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC
-        });
-
-        // Mode B: explicit `/mcp/by-client/{client_id}/{hub_key}`.
+        // Mode B: explicit `/mcp/by-client/{client_id}/{hub_key}` (read-only fast path).
         if let Some(explicit) = explicit_client_id.map(str::trim).filter(|s| !s.is_empty()) {
-            if inner.agents.contains_key(explicit) {
+            let agents = self.agents.read().unwrap_or_else(|e| e.into_inner());
+            if agents.contains_key(explicit) {
                 return Ok(explicit.to_owned());
             }
             return Err((
@@ -621,13 +620,26 @@ impl AgentRegistry {
             ));
         }
 
+        let now = unix_now();
+
         // Mode A priority 1: sticky Mcp-Session-Id route.
-        if let Some(session_id) = mcp_session_id.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(route) = inner.mcp_session_routes.get_mut(session_id)
-        {
-            let target = route.client_id.clone();
-            route.last_used_unix = now;
-            if inner.agents.contains_key(&target) {
+        let sticky_target =
+            if let Some(session_id) = mcp_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let mut routing = self.routing.write().unwrap_or_else(|e| e.into_inner());
+                routing.mcp_session_routes.retain(|_, route| {
+                    now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC
+                });
+                routing.mcp_session_routes.get_mut(session_id).map(|route| {
+                    route.last_used_unix = now;
+                    (session_id.to_owned(), route.client_id.clone())
+                })
+            } else {
+                None
+            };
+
+        if let Some((session_id, target)) = sticky_target {
+            let agents = self.agents.read().unwrap_or_else(|e| e.into_inner());
+            if agents.contains_key(&target) {
                 return Ok(target);
             }
             return Err((
@@ -639,28 +651,36 @@ impl AgentRegistry {
             ));
         }
 
+        // Snapshot last_active_client_id without holding agents lock simultaneously.
+        let last_owner = {
+            let routing = self.routing.read().unwrap_or_else(|e| e.into_inner());
+            routing.last_active_client_id.clone()
+        };
+
+        let agents = self.agents.read().unwrap_or_else(|e| e.into_inner());
+
         // Mode A priority 2: currently leased Chrome Broker session owner.
         for active_client in active_session_clients {
-            if inner.agents.contains_key(active_client) {
+            if agents.contains_key(active_client) {
                 return Ok(active_client.clone());
             }
         }
 
         // Mode A priority 3: most recently active session owner.
-        if let Some(last_owner) = inner.last_active_client_id.as_deref()
-            && inner.agents.contains_key(last_owner)
+        if let Some(last_owner) = last_owner.as_deref()
+            && agents.contains_key(last_owner)
         {
             return Ok(last_owner.to_owned());
         }
 
         // Mode A priority 4: single connected workstation fallback.
-        if inner.agents.len() == 1
-            && let Some(only) = inner.agents.keys().next()
+        if agents.len() == 1
+            && let Some(only) = agents.keys().next()
         {
             return Ok(only.clone());
         }
 
-        if inner.agents.is_empty() {
+        if agents.is_empty() {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no_agent_connected",
@@ -668,7 +688,7 @@ impl AgentRegistry {
             ));
         }
 
-        let names: Vec<&str> = inner.agents.keys().map(String::as_str).collect();
+        let names: Vec<&str> = agents.keys().map(String::as_str).collect();
         Err((
             StatusCode::CONFLICT,
             "ambiguous_agent_target",
@@ -701,9 +721,9 @@ impl AgentRegistry {
         let (header_tx, header_rx) = oneshot::channel();
         let (body_tx, body_rx) = mpsc::channel(RESPONSE_BODY_CHANNEL_CAPACITY);
 
-        let (agent_tx, connection_id) = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(agent) = inner.agents.get(&target_client_id) else {
+        let (agent_tx, connection_id, counter) = {
+            let agents = self.agents.read().unwrap_or_else(|e| e.into_inner());
+            let Some(agent) = agents.get(&target_client_id) else {
                 return Err(tunnel_err(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "agent_offline",
@@ -722,21 +742,25 @@ impl AgentRegistry {
                 ));
             }
             agent.inflight_count.fetch_add(1, Ordering::Relaxed);
-            let tx = agent.tx.clone();
-            let conn_id = agent.connection_id.clone();
-            let counter = agent.inflight_count.clone();
-            inner.inflight.insert(
+            (
+                agent.tx.clone(),
+                agent.connection_id.clone(),
+                agent.inflight_count.clone(),
+            )
+        };
+        {
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            inflight.insert(
                 req_id.clone(),
                 InflightRequest {
-                    connection_id: conn_id.clone(),
+                    connection_id: connection_id.clone(),
                     client_id: target_client_id.clone(),
                     header_tx: Some(header_tx),
                     body_tx,
                     inflight_counter: counter,
                 },
             );
-            (tx, conn_id)
-        };
+        }
 
         let mut guard = InflightCleanupGuard {
             registry: self.clone(),
@@ -868,15 +892,16 @@ impl AgentRegistry {
         headers: Vec<TunnelHeader>,
     ) {
         let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = inner.inflight.get_mut(req_id) else {
-            return;
+        let (owner_client_id, header_tx) = {
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = inflight.get_mut(req_id) else {
+                return;
+            };
+            if entry.connection_id != connection_id {
+                return;
+            }
+            (entry.client_id.clone(), entry.header_tx.take())
         };
-        if entry.connection_id != connection_id {
-            return;
-        }
-        let owner_client_id = entry.client_id.clone();
-        let header_tx = entry.header_tx.take();
 
         if let Some(session_hdr) = headers
             .iter()
@@ -885,12 +910,13 @@ impl AgentRegistry {
             .filter(|s| !s.is_empty())
         {
             let now = unix_now();
-            if inner.mcp_session_routes.len() >= MAX_MCP_SESSION_ROUTES {
-                inner.mcp_session_routes.retain(|_, route| {
+            let mut routing = self.routing.write().unwrap_or_else(|e| e.into_inner());
+            if routing.mcp_session_routes.len() >= MAX_MCP_SESSION_ROUTES {
+                routing.mcp_session_routes.retain(|_, route| {
                     now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC
                 });
             }
-            inner.mcp_session_routes.insert(
+            routing.mcp_session_routes.insert(
                 session_hdr,
                 SessionRoute {
                     client_id: owner_client_id,
@@ -899,7 +925,6 @@ impl AgentRegistry {
             );
         }
 
-        drop(inner);
         if let Some(tx) = header_tx {
             let _ = tx.send(Ok(TunnelResponseHead {
                 status: status_code,
@@ -916,15 +941,15 @@ impl AgentRegistry {
         eof: bool,
     ) {
         let body_tx = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = inner.inflight.get(req_id) else {
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = inflight.get(req_id) else {
                 return;
             };
             if entry.connection_id != connection_id {
                 return;
             }
             let tx = entry.body_tx.clone();
-            if eof && let Some(removed) = inner.inflight.remove(req_id) {
+            if eof && let Some(removed) = inflight.remove(req_id) {
                 removed.inflight_counter.fetch_sub(1, Ordering::Relaxed);
             }
             tx
@@ -943,15 +968,14 @@ impl AgentRegistry {
     ) {
         let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
         let removed = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let matches = inner
-                .inflight
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            let matches = inflight
                 .get(req_id)
                 .is_some_and(|e| e.connection_id == connection_id);
             if !matches {
                 return;
             }
-            inner.inflight.remove(req_id)
+            inflight.remove(req_id)
         };
         if let Some(mut req) = removed {
             req.inflight_counter.fetch_sub(1, Ordering::Relaxed);
@@ -970,8 +994,8 @@ impl AgentRegistry {
         completed: bool,
     ) {
         let still_active = {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(removed) = inner.inflight.remove(req_id) {
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(removed) = inflight.remove(req_id) {
                 removed.inflight_counter.fetch_sub(1, Ordering::Relaxed);
                 true
             } else {
@@ -1148,7 +1172,7 @@ mod tests {
             "pc-beta"
         );
 
-        reg.inner.lock().unwrap().last_active_client_id = None;
+        reg.routing.write().unwrap().last_active_client_id = None;
         let conflict = reg.resolve_target(None, None, &[]).unwrap_err();
         assert_eq!(conflict.0, StatusCode::CONFLICT);
         assert_eq!(conflict.1, "ambiguous_agent_target");

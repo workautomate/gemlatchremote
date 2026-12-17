@@ -334,12 +334,27 @@ impl BrokerClient {
         deep_research: bool,
         timeout: Duration,
     ) -> Result<ProbeSessionResponse, BrokerClientError> {
+        self.probe_session_wait(session_id, include_reply, deep_research, 0, timeout)
+            .await
+    }
+
+    pub async fn probe_session_wait(
+        &self,
+        session_id: &str,
+        include_reply: bool,
+        deep_research: bool,
+        wait_ms: u64,
+        timeout: Duration,
+    ) -> Result<ProbeSessionResponse, BrokerClientError> {
         validate_session_id(session_id)?;
-        let path = format!(
+        let mut path = format!(
             "/broker/v1/sessions/{session_id}/probe?include_reply={}&deep_research={}",
             if include_reply { "true" } else { "false" },
             if deep_research { "true" } else { "false" }
         );
+        if wait_ms > 0 {
+            path.push_str(&format!("&wait_ms={}", wait_ms.min(10_000)));
+        }
         self.request_json("GET", &path, Option::<&()>::None, timeout)
             .await
     }

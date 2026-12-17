@@ -702,6 +702,8 @@ mod tests {
             cooldowns: std::collections::BTreeMap::new(),
             log_level: None,
             connected_agents: Vec::new(),
+            cdp_ports: Vec::new(),
+            warm_tabs_ready: 0,
         };
         let report = build_doctor_report(
             &opts,

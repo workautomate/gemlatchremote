@@ -431,7 +431,9 @@ async fn spawn_mock_chrome(
                             }
                             let reply =
                                 match &mode {
-                                    MockMode::ApprovalCard if approval_detected => {
+                                    MockMode::ApprovalCard | MockMode::CrossReviewApprovalCard
+                                        if approval_detected =>
+                                    {
                                         Some(APPROVAL_PARTIAL.to_owned())
                                     }
                                     MockMode::TimeoutGenerating if prompt_sent => {

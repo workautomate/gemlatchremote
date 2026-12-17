@@ -86,6 +86,14 @@ impl BrowserBackend {
     }
 
     pub async fn probe(&mut self, include_reply: bool) -> Result<BackendProbe, DelegateError> {
+        self.probe_wait(include_reply, 0).await
+    }
+
+    pub async fn probe_wait(
+        &mut self,
+        include_reply: bool,
+        wait_ms: u64,
+    ) -> Result<BackendProbe, DelegateError> {
         match self {
             Self::Local { cdp, selectors, .. } => {
                 let probe = probe_page(cdp, selectors).await.map_err(|e| {
@@ -106,10 +114,19 @@ impl BrowserBackend {
                 client, session_id, ..
             } => {
                 const MAX_PROBE_RETRIES: usize = 4;
+                let capped_wait = wait_ms.min(10_000);
+                let req_timeout = Duration::from_secs(12) + Duration::from_millis(capped_wait);
                 let mut last_err = None;
                 for attempt in 0..=MAX_PROBE_RETRIES {
+                    let effective_wait = if attempt == 0 { capped_wait } else { 0 };
                     match client
-                        .probe_session(session_id, include_reply, Duration::from_secs(12))
+                        .probe_session_wait(
+                            session_id,
+                            include_reply,
+                            false,
+                            effective_wait,
+                            req_timeout,
+                        )
                         .await
                     {
                         Ok(ProbeSessionResponse {
