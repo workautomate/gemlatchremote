@@ -2,7 +2,7 @@
 
 ## 项目定位
 - 仓库来源：上游 `https://github.com/DicSeek/gemlatch`（`upstream`，`v0.6.7`，GPL-3.0-only），二次开发主仓库 `https://github.com/workautomate/gemrelay`（`origin`，公开仓库）。
-- 当前版本：**`v0.8.2`**（已合并至 `main` 并发布四平台 GitHub Release）。
+- 当前版本：**`v0.9.0`**（已更名为 `GemRelay` / `workautomate/gemrelay` 并发布四平台 GitHub Release）。
 - 核心架构：**专用 Chrome Broker + Reverse MCP Hub 分布式架构**——将 Chrome CDP（`127.0.0.1:9222`）集中托管在专用 Chrome 宿主机，开发机无需安装 Chrome 也无需各自架设公网隧道，通过 `--connect-broker` 出站 WSS 反向连接 Broker，由唯一公网 `@gemrelay` 入口路由至对应开发机本地沙箱网关。
 
 ## 关键目录与核心模块
@@ -29,6 +29,7 @@
 - **`v0.7.0`（PR #38 等）**：`BrokerClient` 迁移至原生 `reqwest` rustls HTTP/2；新增 `gemrelay setup` 可视化配置中心、`gemrelay config import` 单行配对、宣言式 `broker.toml`、Cloudflare Access Service Token、运行时日志级别热切换（`/local/log-level` & `/broker/v1/log-level`）与 `linux-aarch64` 四平台 Release 构建。
 - **`v0.8.0`（PR #40, #42, #43）**：落地 Reverse MCP Hub（全双工 WS + Binary 帧 + `hub-mcp.key` 双密钥隔离 + `--connect-broker` + `connected_agents`）、Setup Studio/`config import` 接入、快照 TTL 自动清理（`--snapshot-retention-hours`）与回环 `/local/read-roots` 动态只读挂载。
 - **`v0.8.1`（PR #45, #46）**：新增专用 `--user-data-dir` 多 Chrome Profile 发现与交互式选择（`src/chrome_profile.rs`、`gemrelay chrome profiles|start`、Setup Studio `POST /api/chrome-profiles` 与下拉选择、`start-chrome.{sh,ps1}` / `start-broker.ps1` / `watch-gemrelay.ps1` / `install-windows-task.ps1` 全链路透传）。
+- **`v0.9.0`（PR #49）**：项目正式从 `GemLatch` / `gemlatchremote` 更名为 **`GemRelay`（`gemrelay`）**，全量同步 crate、二进制名、`GEMRELAY_*` 环境变量、`gemrelay1:` 配对码、配置与规则路径、四平台 Release 归档命名及仓库地址（`workautomate/gemrelay`）。
 
 ## 待规划事项
 - `docs/reverse-mcp-hub-design.md` 中的 M3（Windows 原生 `AppContainer` 强沙盒 `--windows-appcontainer`）按需排期。

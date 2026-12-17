@@ -1,6 +1,6 @@
 # Changelog / 更新说明
 
-## [Unreleased]
+## 0.9.0 (2026-12-17)
 
 - **Project Renamed to GemRelay (`gemrelay`) / 项目正式更名为 GemRelay（`gemrelay`）**: Renamed the crate, CLI binary, environment variable prefix (`GEMRELAY_*`), pairing bundle prefix (`gemrelay1:`), config/profile paths (`~/.config/gemrelay`, `gemrelay-chrome-profile`), delegation rule filenames (`gemrelay-delegation.md`), Windows watchdog script (`scripts/watch-gemrelay.ps1`), release archive names (`gemrelay-<tag>-<platform>`), and all active documentation from `GemLatch` / `gemlatchremote` to `GemRelay` (`gemrelay`). Preserved original upstream attribution to `DicSeek/gemlatch` in `NOTICE` and `README.md`. / 将 crate、CLI 二进制名、环境变量前缀（`GEMRELAY_*`）、配对码前缀（`gemrelay1:`）、配置与 Chrome Profile 路径、委派规则文件名、Windows 看门狗脚本（`scripts/watch-gemrelay.ps1`）、四平台发布包名及全部活跃文档统一更名为 `GemRelay`（`gemrelay`），并在 `NOTICE` 与 `README.md` 保留上游 `DicSeek/gemlatch` 归属声明。
 
