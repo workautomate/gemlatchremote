@@ -71,14 +71,70 @@ fn user_home_dir() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-fn expand_tilde(path: &std::path::Path) -> std::path::PathBuf {
-    if let Some(raw) = path.to_str()
-        && let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))
-        && let Some(home) = user_home_dir()
+fn expand_env_vars_in_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
     {
-        return home.join(rest);
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+
+    let mut out = String::with_capacity(unquoted.len());
+    let mut rest = unquoted;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var_name = &after[..end];
+            if !var_name.is_empty()
+                && var_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'(' || b == b')')
+                && let Some(val) = std::env::var_os(var_name).filter(|v| !v.is_empty())
+            {
+                out.push_str(&val.to_string_lossy());
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        out.push('%');
+        rest = after;
     }
-    path.to_path_buf()
+    out.push_str(rest);
+
+    if let Some(home) = user_home_dir() {
+        let home_str = home.to_string_lossy();
+        if let Some(tail) = out
+            .strip_prefix("${HOME}")
+            .or_else(|| out.strip_prefix("$HOME"))
+            && (tail.is_empty() || tail.starts_with('/') || tail.starts_with('\\'))
+        {
+            return format!("{home_str}{tail}");
+        }
+    }
+    out
+}
+
+fn expand_tilde(path: &std::path::Path) -> std::path::PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let expanded = expand_env_vars_in_path(raw);
+    if let Some(home) = user_home_dir() {
+        if expanded == "~" {
+            return home;
+        }
+        if let Some(rest) = expanded
+            .strip_prefix("~/")
+            .or_else(|| expanded.strip_prefix("~\\"))
+        {
+            return home.join(rest);
+        }
+    }
+    std::path::PathBuf::from(expanded)
 }
 
 fn load_user_config() -> UserConfig {

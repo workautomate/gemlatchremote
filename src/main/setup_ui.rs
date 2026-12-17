@@ -264,38 +264,214 @@ fn detect_chrome_path() -> Option<String> {
     }
 }
 
-fn detect_cloudflared_path() -> Option<String> {
-    if cfg!(windows) {
-        if let Some(found) = find_in_path(&["cloudflared.exe"]) {
-            return Some(found);
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct CloudflaredDetection {
+    path: Option<String>,
+    service_installed: bool,
+    service_running: bool,
+}
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn run_quiet_command(program: &str, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output().ok()
+}
+
+/// Extract ONLY the executable path from `sc qc <service>` output's
+/// `BINARY_PATH_NAME` line, stripping all CLI arguments (such as `--token ...`)
+/// so tunnel secrets are never exposed.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_service_binary_path(sc_qc_output: &str) -> Option<String> {
+    for line in sc_qc_output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("BINARY_PATH_NAME") else {
+            continue;
+        };
+        let Some((_, value)) = rest.split_once(':') else {
+            continue;
+        };
+        let val = value.trim();
+        if val.is_empty() {
+            return None;
         }
-        for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(base) = std::env::var_os(env_key) {
-                let candidate = PathBuf::from(base)
-                    .join("cloudflared")
-                    .join("cloudflared.exe");
-                if candidate.is_file() {
-                    return Some(candidate.display().to_string());
+        if let Some(after_quote) = val.strip_prefix('"') {
+            let end = after_quote.find('"')?;
+            let exe = after_quote[..end].trim();
+            return (!exe.is_empty()).then(|| exe.to_owned());
+        }
+        let lower = val.to_ascii_lowercase();
+        if let Some(idx) = lower.find(".exe") {
+            let exe = val[..idx + 4].trim();
+            return (!exe.is_empty()).then(|| exe.to_owned());
+        }
+        let first = val.split_whitespace().next()?;
+        return (!first.is_empty()).then(|| first.to_owned());
+    }
+    None
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_service_running(sc_query_output: &str) -> bool {
+    for line in sc_query_output.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("STATE") {
+            continue;
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        if upper.contains("RUNNING") {
+            return true;
+        }
+        if let Some((_, val)) = upper.split_once(':')
+            && val.split_whitespace().next() == Some("4")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_cloudflared() -> CloudflaredDetection {
+    #[cfg(windows)]
+    {
+        let mut out = CloudflaredDetection::default();
+
+        // 1. Check Windows Service Manager (`Cloudflared` service installed via
+        //    `cloudflared.exe service install <token>`).
+        let mut service_bin: Option<String> = None;
+        if let Some(qc) = run_quiet_command("sc.exe", &["qc", "Cloudflared"])
+            && qc.status.success()
+        {
+            out.service_installed = true;
+            let text = String::from_utf8_lossy(&qc.stdout);
+            service_bin = parse_windows_service_binary_path(&text);
+        }
+        if let Some(query) = run_quiet_command("sc.exe", &["query", "Cloudflared"])
+            && query.status.success()
+        {
+            out.service_installed = true;
+            let text = String::from_utf8_lossy(&query.stdout);
+            out.service_running = parse_windows_service_running(&text);
+        }
+
+        // 2. Locate binary in PATH, alongside gemrelay.exe, common Windows
+        //    package managers/install dirs, or from the registered service path.
+        if let Some(found) = find_in_path(&["cloudflared.exe"]) {
+            out.path = Some(found);
+            return out;
+        }
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            candidates.push(dir.join("cloudflared.exe"));
+        }
+        for env_key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+                let base = PathBuf::from(base);
+                candidates.push(base.join("cloudflared").join("cloudflared.exe"));
+                if env_key == "LOCALAPPDATA" {
+                    candidates.push(
+                        base.join("Microsoft")
+                            .join("WinGet")
+                            .join("Links")
+                            .join("cloudflared.exe"),
+                    );
                 }
             }
         }
-        None
-    } else {
-        find_in_path(&["cloudflared"])
+        if let Some(home) = user_home_dir() {
+            candidates.push(home.join("scoop").join("shims").join("cloudflared.exe"));
+        }
+        if let Some(pd) = std::env::var_os("ProgramData").filter(|v| !v.is_empty()) {
+            candidates.push(
+                PathBuf::from(pd)
+                    .join("chocolatey")
+                    .join("bin")
+                    .join("cloudflared.exe"),
+            );
+        }
+        for candidate in candidates {
+            if candidate.is_file() {
+                out.path = Some(candidate.display().to_string());
+                return out;
+            }
+        }
+        if let Some(bin) = service_bin {
+            out.path = Some(bin);
+        }
+        out
     }
+    #[cfg(not(windows))]
+    {
+        let mut out = CloudflaredDetection::default();
+        if let Some(found) = find_in_path(&["cloudflared"]) {
+            out.path = Some(found);
+        } else {
+            let mut candidates = Vec::new();
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                candidates.push(dir.join("cloudflared"));
+            }
+            for fixed in [
+                "/usr/local/bin/cloudflared",
+                "/usr/bin/cloudflared",
+                "/opt/homebrew/bin/cloudflared",
+            ] {
+                candidates.push(PathBuf::from(fixed));
+            }
+            for candidate in candidates {
+                if candidate.is_file() {
+                    out.path = Some(candidate.display().to_string());
+                    break;
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(active) = run_quiet_command("systemctl", &["is-active", "cloudflared"]) {
+            let state = String::from_utf8_lossy(&active.stdout);
+            if active.status.success() && state.trim() == "active" {
+                out.service_installed = true;
+                out.service_running = true;
+            } else if let Some(show) = run_quiet_command(
+                "systemctl",
+                &["show", "-p", "LoadState", "--value", "cloudflared.service"],
+            ) && show.status.success()
+                && String::from_utf8_lossy(&show.stdout).trim() == "loaded"
+            {
+                out.service_installed = true;
+            }
+        }
+        out
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_local_app_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| user_home_dir().map(|h| h.join("AppData").join("Local")))
 }
 
 fn default_log_dir() -> String {
     if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| {
-                PathBuf::from(p)
-                    .join("gemrelay")
-                    .join("logs")
-                    .display()
-                    .to_string()
-            })
-            .unwrap_or_else(|| "%LOCALAPPDATA%\\gemrelay\\logs".to_owned())
+        windows_local_app_data()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("gemrelay")
+            .join("logs")
+            .display()
+            .to_string()
     } else {
         user_home_dir()
             .map(|h| {
@@ -312,14 +488,11 @@ fn default_log_dir() -> String {
 
 fn default_profile_dir() -> String {
     if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| {
-                PathBuf::from(p)
-                    .join("gemrelay-chrome-profile")
-                    .display()
-                    .to_string()
-            })
-            .unwrap_or_else(|| "%LOCALAPPDATA%\\gemrelay-chrome-profile".to_owned())
+        windows_local_app_data()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("gemrelay-chrome-profile")
+            .display()
+            .to_string()
     } else {
         user_home_dir()
             .map(|h| h.join(".gemrelay-chrome-profile").display().to_string())
@@ -449,6 +622,7 @@ async fn handle_detect(State(state): State<Arc<SetupState>>) -> Json<Value> {
     } else {
         "linux"
     };
+    let cloudflared = detect_cloudflared();
     Json(json!({
         "os": os,
         "home_dir": user_home_dir().map(|p| p.display().to_string()),
@@ -457,7 +631,9 @@ async fn handle_detect(State(state): State<Arc<SetupState>>) -> Json<Value> {
         "cwd": cwd,
         "output_dir": state.default_output_dir.display().to_string(),
         "chrome_path": detect_chrome_path(),
-        "cloudflared_path": detect_cloudflared_path(),
+        "cloudflared_path": cloudflared.path,
+        "cloudflared_service_installed": cloudflared.service_installed,
+        "cloudflared_service_running": cloudflared.service_running,
         "default_log_dir": default_log_dir(),
         "default_profile_dir": default_profile_dir(),
         "existing_config": existing,
@@ -628,8 +804,22 @@ fn spawn_dedicated_chrome(
     if let Some(name) = profile_name {
         gemrelay::chrome_profile::validate_profile_directory(name)?;
     }
-    fs::create_dir_all(profile_dir)
-        .map_err(|err| format!("failed to create profile dir: {err}"))?;
+    if !profile_dir.is_dir() {
+        fs::create_dir_all(profile_dir).map_err(|err| {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                format!(
+                    "failed to create profile dir '{}': {err} (check directory permissions or choose a user-writable path such as '{}')",
+                    profile_dir.display(),
+                    default_profile_dir()
+                )
+            } else {
+                format!(
+                    "failed to create profile dir '{}': {err}",
+                    profile_dir.display()
+                )
+            }
+        })?;
+    }
     let mut cmd = std::process::Command::new(chrome_path);
     cmd.args([
         "--remote-debugging-address=127.0.0.1".to_owned(),
@@ -1114,6 +1304,57 @@ mod tests {
         assert!(SETUP_HTML.contains("w_connect_broker"));
         assert!(SETUP_HTML.contains("/api/chrome-profiles"));
         assert!(SETUP_HTML.contains("h_profile_name"));
+        assert!(SETUP_HTML.contains("cloudflared_service_installed"));
+        assert!(SETUP_HTML.contains("cloudflared_service_running"));
+    }
+
+    #[test]
+    fn parse_windows_service_binary_path_strips_token_args() {
+        let quoted = r#"
+[SC] QueryServiceConfig SUCCESS
+
+SERVICE_NAME: Cloudflared
+        TYPE               : 10  WIN32_OWN_PROCESS
+        BINARY_PATH_NAME   : "D:\Tools\My Folder\cloudflared.exe" --no-autoupdate tunnel run --token eyJhbGciOiJTESTSECRET
+        DISPLAY_NAME       : Cloudflared agent
+"#;
+        assert_eq!(
+            parse_windows_service_binary_path(quoted).as_deref(),
+            Some(r"D:\Tools\My Folder\cloudflared.exe")
+        );
+
+        let unquoted_spaces = r#"
+        BINARY_PATH_NAME   : C:\Program Files\cloudflared\cloudflared.exe tunnel run --token super-secret
+"#;
+        assert_eq!(
+            parse_windows_service_binary_path(unquoted_spaces).as_deref(),
+            Some(r"C:\Program Files\cloudflared\cloudflared.exe")
+        );
+
+        assert_eq!(parse_windows_service_binary_path("SERVICE_NAME: x"), None);
+    }
+
+    #[test]
+    fn parse_windows_service_running_detects_state() {
+        let running = "        STATE              : 4  RUNNING \n";
+        assert!(parse_windows_service_running(running));
+        let numeric_only = "        STATE              : 4  正在运行 \n";
+        assert!(parse_windows_service_running(numeric_only));
+        let stopped = "        STATE              : 1  STOPPED \n";
+        assert!(!parse_windows_service_running(stopped));
+    }
+
+    #[test]
+    fn expand_tilde_expands_quotes_and_windows_env_vars() {
+        let expanded = expand_tilde(Path::new("\"%PATH%\""));
+        if let Some(path_val) = std::env::var_os("PATH").filter(|v| !v.is_empty()) {
+            assert_eq!(expanded, PathBuf::from(path_val));
+        }
+        // Unknown %VAR% stays intact without panicking.
+        assert_eq!(
+            expand_tilde(Path::new("%GEMRELAY_UNSET_VAR_XYZ%\\profile")),
+            PathBuf::from("%GEMRELAY_UNSET_VAR_XYZ%\\profile")
+        );
     }
 
     #[test]

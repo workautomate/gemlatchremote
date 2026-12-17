@@ -1145,10 +1145,21 @@ async function detectEnv() {
       setIf("w_log_file", c.log_file);
       setIf("w_log_max_mb", c.log_max_mb);
     }
+    const cfOk = Boolean(detected.cloudflared_service_running || detected.cloudflared_service_installed || detected.cloudflared_path);
+    const cfLabel = detected.cloudflared_service_running
+      ? "服务运行中"
+      : detected.cloudflared_service_installed
+      ? "服务已安装"
+      : detected.cloudflared_path
+      ? "已检测到"
+      : "未检测到";
+    const cfTitle = detected.cloudflared_path
+      ? ` title="${String(detected.cloudflared_path).replace(/"/g, "&quot;")}"`
+      : "";
     el.innerHTML =
       `<span>OS: <b>${detected.os}</b></span>` +
       `<span>Chrome: <b style="color:${detected.chrome_path ? "var(--ok)" : "var(--warn)"}">${detected.chrome_path ? "已检测到" : "未找到"}</b></span>` +
-      `<span>cloudflared: <b style="color:${detected.cloudflared_path ? "var(--ok)" : "var(--warn)"}">${detected.cloudflared_path ? "已检测到" : "未在 PATH"}</b></span>` +
+      `<span${cfTitle}>cloudflared: <b style="color:${cfOk ? "var(--ok)" : "var(--warn)"}">${cfLabel}</b></span>` +
       `<span>config.toml: <code>${detected.config_path || "N/A"}</code></span>`;
     scanChromeProfiles(true);
   } catch (_) {
