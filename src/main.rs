@@ -838,10 +838,34 @@ async fn main() {
                 .selectors
                 .or(file_cfg.selectors)
                 .map(|p| expand_tilde(&p));
+            let cdp_port = args.cdp_port.or(file_cfg.cdp_port).unwrap_or(9222);
+            let cdp_ports = if !args.cdp_ports.is_empty() {
+                args.cdp_ports
+            } else if let Ok(env_val) = std::env::var("GEMRELAY_BROKER_CDP_PORTS")
+                && !env_val.trim().is_empty()
+            {
+                env_val
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<u16>().ok())
+                    .collect()
+            } else {
+                file_cfg.cdp_ports.unwrap_or_default()
+            };
+            let warm_pool_size = args
+                .warm_pool_size
+                .or_else(|| {
+                    std::env::var("GEMRELAY_BROKER_WARM_POOL")
+                        .ok()
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .or(file_cfg.warm_pool_size)
+                .unwrap_or(1);
             let config = gemrelay::broker::BrokerConfig {
                 bind,
                 allow_cidrs,
-                cdp_port: args.cdp_port.or(file_cfg.cdp_port).unwrap_or(9222),
+                cdp_port,
+                cdp_ports,
+                warm_pool_size,
                 token_file,
                 hub_mcp_key_file,
                 state_dir,

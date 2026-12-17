@@ -818,7 +818,18 @@ impl SnapshotManager {
         let permissions = metadata.permissions();
         // The source can grow after preflight. Never publish a partial or
         // oversized temporary copy over the target.
-        copy_bounded(backup, &mut temporary, MAX_FILE_BYTES)?;
+        // Fast path: on Linux CoW filesystems (Btrfs/XFS/bcachefs), clone extents in O(1)
+        // via FICLONE on the already-opened FDs (zero symlink race) before falling back to io::copy.
+        let reflinked = metadata.len() <= MAX_FILE_BYTES
+            && try_reflink_fd(&backup, temporary.as_file())
+            && temporary
+                .as_file()
+                .metadata()
+                .map(|m| m.len() <= MAX_FILE_BYTES)
+                .unwrap_or(false);
+        if !reflinked {
+            copy_bounded(backup, &mut temporary, MAX_FILE_BYTES)?;
+        }
         temporary.as_file().set_permissions(permissions)?;
         temporary.as_file().sync_all()?;
         temporary
@@ -835,6 +846,25 @@ fn copy_bounded(source: impl Read, target: &mut impl Write, limit: u64) -> io::R
         return Err(io::Error::other("snapshot data exceeds byte budget"));
     }
     Ok(())
+}
+
+/// Attempt a zero-copy Copy-on-Write (reflink) clone between two already-opened regular files.
+/// Returns `true` on success; returns `false` on unsupported filesystems/platforms so callers
+/// transparently fall back to `copy_bounded`.
+#[cfg(target_os = "linux")]
+fn try_reflink_fd(source: &File, target: &File) -> bool {
+    use std::os::unix::io::AsRawFd;
+    // Linux FICLONE ioctl number (`_IOW(0x94, 9, int)`).
+    const FICLONE: u32 = 0x4004_9409;
+    // SAFETY: both descriptors are valid open regular files owned by the caller for the
+    // duration of this synchronous ioctl call.
+    let rc = unsafe { libc::ioctl(target.as_raw_fd(), FICLONE as _, source.as_raw_fd()) };
+    rc == 0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_reflink_fd(_source: &File, _target: &File) -> bool {
+    false
 }
 
 fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, SnapshotError> {

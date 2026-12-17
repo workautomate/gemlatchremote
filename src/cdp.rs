@@ -436,6 +436,22 @@ impl CdpClient {
         Ok(())
     }
 
+    /// Enable the CDP `Runtime` domain and register a JS->Rust push binding
+    /// (`window.<name>(payload)` emits a `Runtime.bindingCalled` CDP event).
+    pub async fn enable_runtime_binding(&self, name: &str) -> Result<(), CdpError> {
+        let _ = self
+            .call("Runtime.enable", json!({}), Duration::from_secs(5))
+            .await?;
+        let _ = self
+            .call(
+                "Runtime.addBinding",
+                json!({ "name": name }),
+                Duration::from_secs(5),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn eval_json(&self, expression: &str) -> Result<Value, CdpError> {
         let res = self
             .call(

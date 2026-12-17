@@ -119,8 +119,20 @@ impl SessionHandle {
         include_reply: bool,
         deep_research: bool,
     ) -> Result<(PageProbe, Option<String>), String> {
+        self.probe_wait(include_reply, deep_research, 0).await
+    }
+
+    async fn probe_wait(
+        &self,
+        include_reply: bool,
+        deep_research: bool,
+        wait_ms: u64,
+    ) -> Result<(PageProbe, Option<String>), String> {
         match self {
             Self::Local { cdp, selectors, .. } => {
+                if wait_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                }
                 let probe = probe_page(cdp, selectors)
                     .await
                     .map_err(|e| format!("CDP probe failed: {e}"))?;
@@ -136,14 +148,18 @@ impl SessionHandle {
                 Ok((probe, reply))
             }
             Self::Remote { client, session_id } => {
+                let capped_wait = wait_ms.min(10_000);
+                let req_timeout = Duration::from_secs(20) + Duration::from_millis(capped_wait);
                 let mut last_err = None;
                 for attempt in 0..4 {
+                    let effective_wait = if attempt == 0 { capped_wait } else { 0 };
                     match client
-                        .probe_session_with_options(
+                        .probe_session_wait(
                             session_id,
                             include_reply,
                             deep_research,
-                            Duration::from_secs(20),
+                            effective_wait,
+                            req_timeout,
                         )
                         .await
                     {
@@ -545,8 +561,6 @@ pub async fn run_research(opts: ResearchOptions) -> i32 {
     let mut error_msg: Option<String> = None;
 
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-
         if opts.auto_confirm && !plan_confirmed {
             match handle.confirm_research().await {
                 Ok(true) => {
@@ -563,7 +577,7 @@ pub async fn run_research(opts: ResearchOptions) -> i32 {
             }
         }
 
-        let (probe, reply_opt) = match handle.probe(true, true).await {
+        let (probe, reply_opt) = match handle.probe_wait(true, true, 3000).await {
             Ok(pair) => pair,
             Err(err) => {
                 error_msg = Some(err);
@@ -727,9 +741,7 @@ pub async fn run_imagine(opts: ImagineOptions) -> i32 {
     let mut error_msg: Option<String> = None;
 
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-
-        let (probe, reply_opt) = match handle.probe(true, false).await {
+        let (probe, reply_opt) = match handle.probe_wait(true, false, 2000).await {
             Ok(pair) => pair,
             Err(err) => {
                 error_msg = Some(err);

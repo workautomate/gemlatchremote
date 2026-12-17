@@ -6,7 +6,7 @@
 //! - Coordinates global FIFO slot leasing, cross-workstation model cooldowns,
 //!   ephemeral 0600 attachment staging, and orphan session TTL reclamation.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -36,16 +36,17 @@ use tempfile::NamedTempFile;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
-use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::cdp::{CdpClient, activate_tab, close_tab, list_targets, open_tab};
 use crate::delegate::is_specific_gemini_chat_url;
 use crate::gemini_dom::{
-    DomSelectors, PageProbe, WebToolKind, activate_web_tool, attach_files,
+    DOM_STATE_BINDING_NAME, DomSelectors, PageProbe, WebToolKind, activate_web_tool, attach_files,
     click_start_research_plan, ensure_ui_mode, ensure_web_model_candidates,
-    extract_generated_images, probe_page, probe_unblocked_page, read_deep_research_report,
-    read_last_reply, send_follow_up, send_prompt, ui_mode_matches, web_model_matches,
+    extract_generated_images, install_dom_observer, probe_page, probe_unblocked_page,
+    read_deep_research_report, read_last_reply, send_follow_up_with_mode, send_prompt_with_mode,
+    ui_mode_matches, web_model_matches,
 };
 
 use super::client::retry_backoff_with_jitter;
@@ -62,6 +63,26 @@ const AUTH_FAIL_WINDOW_SEC: u64 = 60;
 const AUTH_FAIL_THRESHOLD: u32 = 10;
 const AUTH_BAN_DURATION_SEC: u64 = 300;
 const MAX_AUTH_TRACKER_ENTRIES: usize = 4096;
+const WARM_TAB_MAX_AGE_SEC: u64 = 600;
+const WARM_POOL_REFRESH_SEC: u64 = 15;
+const MAX_PROBE_WAIT_MS: u64 = 10_000;
+
+struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+struct WarmTab {
+    cdp_port: u16,
+    target: crate::cdp::CdpTarget,
+    cdp: CdpClient,
+    created_at_unix: u64,
+}
 
 struct QueueWaitGuard {
     counter: Arc<AtomicUsize>,
@@ -127,9 +148,12 @@ struct ActiveSession {
     client_id: String,
     task_id: String,
     mention: Option<String>,
+    cdp_port: u16,
     target_id: String,
     opened_new_tab: bool,
     cdp: Arc<AsyncMutex<CdpClient>>,
+    state_notify: Arc<Notify>,
+    _observer_guard: AbortOnDrop,
     ttl_sec: u64,
     expires_at_unix: u64,
     _permit: OwnedSemaphorePermit,
@@ -137,6 +161,10 @@ struct ActiveSession {
 
 struct BrokerState {
     config: BrokerConfig,
+    cdp_ports: Vec<u16>,
+    port_load: Mutex<HashMap<u16, usize>>,
+    warm_tabs: AsyncMutex<VecDeque<WarmTab>>,
+    warm_notify: Arc<Notify>,
     token: [u8; TOKEN_LENGTH],
     hub_mcp_key: [u8; TOKEN_LENGTH],
     selectors: DomSelectors,
@@ -206,6 +234,50 @@ impl BrokerState {
     fn clear_auth_failures(&self, ip: &str) {
         let mut map = self.auth_failures.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(ip);
+    }
+
+    fn select_least_loaded_cdp_port(&self) -> u16 {
+        let load = self.port_load.lock().unwrap_or_else(|e| e.into_inner());
+        self.cdp_ports
+            .iter()
+            .copied()
+            .min_by_key(|p| load.get(p).copied().unwrap_or(0))
+            .unwrap_or(self.config.cdp_port)
+    }
+
+    fn increment_port_load(&self, port: u16) {
+        let mut load = self.port_load.lock().unwrap_or_else(|e| e.into_inner());
+        *load.entry(port).or_insert(0) += 1;
+    }
+
+    fn decrement_port_load(&self, port: u16) {
+        let mut load = self.port_load.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = load.get_mut(&port) {
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    async fn pop_warm_tab(&self) -> Option<WarmTab> {
+        let now = unix_now();
+        let mut popped = None;
+        let mut stale = Vec::new();
+        {
+            let mut pool = self.warm_tabs.lock().await;
+            while let Some(tab) = pool.pop_front() {
+                if now.saturating_sub(tab.created_at_unix) <= WARM_TAB_MAX_AGE_SEC {
+                    popped = Some(tab);
+                    break;
+                }
+                stale.push((tab.cdp_port, tab.target.id));
+            }
+        }
+        for (port, id) in stale {
+            let _ = close_tab(port, &id, Duration::from_secs(2)).await;
+        }
+        if popped.is_some() {
+            self.warm_notify.notify_one();
+        }
+        popped
     }
 
     fn clear_notified_blocks(&self, session_id: &str) {
@@ -397,9 +469,14 @@ pub async fn run_broker_server(
     let selectors = DomSelectors::load_optional(config.selectors_path.as_deref())?;
     let initial_cooldowns = load_cooldowns(&config.state_dir);
     let max_concurrency = config.max_concurrency.max(1);
+    let cdp_ports = config.effective_cdp_ports();
 
     let state = Arc::new(BrokerState {
         config: config.clone(),
+        cdp_ports: cdp_ports.clone(),
+        port_load: Mutex::new(HashMap::new()),
+        warm_tabs: AsyncMutex::new(VecDeque::new()),
+        warm_notify: Arc::new(Notify::new()),
         token,
         hub_mcp_key,
         selectors,
@@ -414,6 +491,9 @@ pub async fn run_broker_server(
 
     let shutdown = CancellationToken::new();
     spawn_orphan_reaper(state.clone(), shutdown.clone());
+    if config.warm_pool_size > 0 {
+        spawn_warm_pool_maintainer(state.clone(), shutdown.clone());
+    }
 
     let app = build_broker_router(state);
 
@@ -748,9 +828,13 @@ async fn require_bearer(
 }
 
 async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse {
-    let cdp_reachable = list_targets(state.config.cdp_port, Duration::from_secs(2))
-        .await
-        .is_ok();
+    let mut cdp_reachable = false;
+    for &port in &state.cdp_ports {
+        if list_targets(port, Duration::from_secs(2)).await.is_ok() {
+            cdp_reachable = true;
+            break;
+        }
+    }
     let active_sessions = {
         let guard = state.sessions.lock().await;
         guard
@@ -764,6 +848,7 @@ async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse
             })
             .collect()
     };
+    let warm_tabs_ready = state.warm_tabs.lock().await.len();
     BrokerHealthResponse {
         ok: true,
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -775,6 +860,8 @@ async fn build_health_response(state: &Arc<BrokerState>) -> BrokerHealthResponse
         cooldowns: state.active_cooldowns(),
         log_level: Some(crate::logging::max_level().as_str().to_ascii_lowercase()),
         connected_agents: state.tunnel.list_agents(),
+        cdp_ports: state.cdp_ports.clone(),
+        warm_tabs_ready,
     }
 }
 
@@ -905,8 +992,8 @@ async fn handle_acquire_session(
         }
     };
 
-    // 3. Reuse an existing matching Gemini chat tab when continue_chat=true, otherwise open a fresh tab.
-    // For fresh tabs, retry once with jittered backoff if pre-send page setup hits a transient error.
+    // 3. Reuse an existing matching Gemini chat tab when continue_chat=true, otherwise claim a
+    // pre-warmed tab from the warm pool or open a fresh tab on the least-loaded Chrome CDP port.
     let requested_url = if req.continue_chat {
         req.chat_url.as_deref().unwrap_or(GEMINI_APP_URL)
     } else {
@@ -915,18 +1002,35 @@ async fn handle_acquire_session(
     let max_attempts = if req.continue_chat { 1 } else { 2 };
     for attempt in 0..max_attempts {
         let mut reused_target = None;
-        if req.continue_chat
-            && is_specific_gemini_chat_url(requested_url)
-            && let Ok(targets) = list_targets(state.config.cdp_port, Duration::from_secs(3)).await
+        let mut preconnected_cdp: Option<CdpClient> = None;
+        let mut selected_port = state.select_least_loaded_cdp_port();
+
+        if req.continue_chat && is_specific_gemini_chat_url(requested_url) {
+            for &port in &state.cdp_ports {
+                if let Ok(targets) = list_targets(port, Duration::from_secs(3)).await
+                    && let Some(found) = targets
+                        .into_iter()
+                        .find(|t| t.target_type == "page" && t.url == requested_url)
+                {
+                    selected_port = port;
+                    reused_target = Some(found);
+                    break;
+                }
+            }
+        } else if !req.continue_chat
+            && attempt == 0
+            && let Some(warm) = state.pop_warm_tab().await
         {
-            reused_target = targets
-                .into_iter()
-                .find(|t| t.target_type == "page" && t.url == requested_url);
+            selected_port = warm.cdp_port;
+            reused_target = Some(warm.target);
+            preconnected_cdp = Some(warm.cdp);
         }
-        let (target, opened_new_tab) = match reused_target {
-            Some(existing) => (existing, false),
-            None => {
-                match open_tab(state.config.cdp_port, requested_url, Duration::from_secs(5)).await {
+
+        let (target, opened_new_tab) = match (reused_target, preconnected_cdp.is_some()) {
+            (Some(warm_target), true) => (warm_target, true),
+            (Some(existing), false) => (existing, false),
+            (None, _) => {
+                match open_tab(selected_port, requested_url, Duration::from_secs(5)).await {
                     Ok(opened) => (opened, true),
                     Err(e) => {
                         if attempt + 1 < max_attempts {
@@ -937,10 +1041,7 @@ async fn handle_acquire_session(
                         return Err(broker_err(
                             StatusCode::SERVICE_UNAVAILABLE,
                             "cdp_unavailable",
-                            format!(
-                                "Chrome CDP on 127.0.0.1:{} unavailable: {e}",
-                                state.config.cdp_port
-                            ),
+                            format!("Chrome CDP on 127.0.0.1:{selected_port} unavailable: {e}"),
                             None,
                         ));
                     }
@@ -948,13 +1049,15 @@ async fn handle_acquire_session(
             }
         };
 
-        let mut tab_guard = TabGuard::new(state.config.cdp_port, target.id.clone(), opened_new_tab);
+        let mut tab_guard = TabGuard::new(selected_port, target.id.clone(), opened_new_tab);
         match setup_session_on_tab(
             &state,
             &req,
             &effective_models,
+            selected_port,
             &target,
             opened_new_tab,
+            preconnected_cdp,
             &mut tab_guard,
         )
         .await
@@ -965,6 +1068,8 @@ async fn handle_acquire_session(
             Ok(SetupOutcome::Ready {
                 response,
                 cdp,
+                state_notify,
+                observer_guard,
                 ttl_sec,
                 expires_at_unix,
             }) => {
@@ -973,13 +1078,17 @@ async fn handle_acquire_session(
                     client_id: req.client_id.clone(),
                     task_id: req.task_id.clone(),
                     mention: req.mention.clone(),
+                    cdp_port: selected_port,
                     target_id: target.id.clone(),
                     opened_new_tab,
                     cdp: Arc::new(AsyncMutex::new(cdp)),
+                    state_notify,
+                    _observer_guard: observer_guard,
                     ttl_sec,
                     expires_at_unix,
                     _permit: permit,
                 };
+                state.increment_port_load(selected_port);
                 state
                     .sessions
                     .lock()
@@ -1020,39 +1129,92 @@ enum SetupOutcome {
     Ready {
         response: AcquireSessionResponse,
         cdp: CdpClient,
+        state_notify: Arc<Notify>,
+        observer_guard: AbortOnDrop,
         ttl_sec: u64,
         expires_at_unix: u64,
     },
 }
 
+async fn attach_dom_state_listener(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    notify: Arc<Notify>,
+) -> AbortOnDrop {
+    if cdp
+        .enable_runtime_binding(DOM_STATE_BINDING_NAME)
+        .await
+        .is_err()
+    {
+        return AbortOnDrop(None);
+    }
+    if !install_dom_observer(cdp, selectors).await.unwrap_or(false) {
+        return AbortOnDrop(None);
+    }
+    let mut rx = cdp.subscribe_events();
+    let handle = tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    if ev.method == "Runtime.bindingCalled"
+                        && ev.params.get("name").and_then(|v| v.as_str())
+                            == Some(DOM_STATE_BINDING_NAME)
+                    {
+                        notify.notify_waiters();
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    notify.notify_waiters();
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    AbortOnDrop(Some(handle))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn setup_session_on_tab(
     state: &Arc<BrokerState>,
     req: &AcquireSessionRequest,
     effective_models: &[String],
+    cdp_port: u16,
     target: &crate::cdp::CdpTarget,
     opened_new_tab: bool,
+    preconnected_cdp: Option<CdpClient>,
     tab_guard: &mut TabGuard,
 ) -> Result<SetupOutcome, (StatusCode, Json<BrokerErrorBody>)> {
-    let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
-        return Err(broker_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "cdp_unavailable",
-            "selected Chrome tab has no webSocketDebuggerUrl",
-            None,
-        ));
+    let background_only = state.config.max_concurrency > 1;
+    let cdp = match preconnected_cdp {
+        Some(existing) => existing,
+        None => {
+            let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
+                return Err(broker_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "cdp_unavailable",
+                    "selected Chrome tab has no webSocketDebuggerUrl",
+                    None,
+                ));
+            };
+            if !background_only {
+                let _ = activate_tab(cdp_port, &target.id, Duration::from_secs(2)).await;
+            }
+            CdpClient::connect(ws_url, Duration::from_secs(5))
+                .await
+                .map_err(|e| {
+                    broker_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "cdp_unavailable",
+                        format!("CDP connect failed: {e}"),
+                        None,
+                    )
+                })?
+        }
     };
-    let _ = activate_tab(state.config.cdp_port, &target.id, Duration::from_secs(2)).await;
-    let cdp = CdpClient::connect(ws_url, Duration::from_secs(5))
-        .await
-        .map_err(|e| {
-            broker_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "cdp_unavailable",
-                format!("CDP connect failed: {e}"),
-                None,
-            )
-        })?;
-    let _ = tokio::time::timeout(Duration::from_secs(2), cdp.bring_to_front()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), cdp.set_focus_emulation(true)).await;
+    if !background_only {
+        let _ = tokio::time::timeout(Duration::from_secs(2), cdp.bring_to_front()).await;
+    }
 
     // 4. Wait briefly for Gemini Web input readiness and check human/rate-limit blocks.
     let probe = wait_for_ready_or_block(&cdp, &state.selectors, Duration::from_secs(45))
@@ -1235,16 +1397,26 @@ async fn setup_session_on_tab(
     } else {
         req.mention.as_deref()
     };
-    send_prompt(&cdp, &state.selectors, mention_to_use, &req.trigger_text)
-        .await
-        .map_err(|e| {
-            broker_err(
-                StatusCode::BAD_GATEWAY,
-                "send_failed",
-                format!("failed to send prompt to Gemini Web: {e}"),
-                None,
-            )
-        })?;
+    send_prompt_with_mode(
+        &cdp,
+        &state.selectors,
+        mention_to_use,
+        &req.trigger_text,
+        background_only,
+    )
+    .await
+    .map_err(|e| {
+        broker_err(
+            StatusCode::BAD_GATEWAY,
+            "send_failed",
+            format!("failed to send prompt to Gemini Web: {e}"),
+            None,
+        )
+    })?;
+
+    let state_notify = Arc::new(Notify::new());
+    let observer_guard =
+        attach_dom_state_listener(&cdp, &state.selectors, state_notify.clone()).await;
 
     let ttl_sec = req.ttl_sec.clamp(30, 3600);
     let expires_at_unix = unix_now().saturating_add(ttl_sec);
@@ -1262,6 +1434,8 @@ async fn setup_session_on_tab(
     Ok(SetupOutcome::Ready {
         response,
         cdp,
+        state_notify,
+        observer_guard,
         ttl_sec,
         expires_at_unix,
     })
@@ -1273,6 +1447,8 @@ struct ProbeQuery {
     include_reply: bool,
     #[serde(default)]
     deep_research: bool,
+    #[serde(default)]
+    wait_ms: u64,
 }
 
 async fn handle_probe_session(
@@ -1280,7 +1456,7 @@ async fn handle_probe_session(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<ProbeQuery>,
 ) -> Result<Json<ProbeSessionResponse>, (StatusCode, Json<BrokerErrorBody>)> {
-    let (cdp, client_id, mention) = {
+    let (cdp, state_notify, client_id, mention) = {
         let mut guard = state.sessions.lock().await;
         let Some(session) = guard.get_mut(&session_id) else {
             return Err(broker_err(
@@ -1293,10 +1469,16 @@ async fn handle_probe_session(
         session.expires_at_unix = unix_now().saturating_add(session.ttl_sec);
         (
             session.cdp.clone(),
+            session.state_notify.clone(),
             session.client_id.clone(),
             session.mention.clone(),
         )
     };
+
+    if query.wait_ms > 0 {
+        let cap_ms = query.wait_ms.min(MAX_PROBE_WAIT_MS);
+        let _ = tokio::time::timeout(Duration::from_millis(cap_ms), state_notify.notified()).await;
+    }
 
     let cdp_guard = cdp.lock().await;
     let probe = probe_page(&cdp_guard, &state.selectors)
@@ -1361,9 +1543,14 @@ async fn handle_nudge_session(
     };
 
     let cdp_guard = cdp.lock().await;
-    send_follow_up(&cdp_guard, &state.selectors, &req.text)
-        .await
-        .map_err(|e| {
+    send_follow_up_with_mode(
+        &cdp_guard,
+        &state.selectors,
+        &req.text,
+        state.config.max_concurrency > 1,
+    )
+    .await
+    .map_err(|e| {
             broker_err(
                 StatusCode::BAD_GATEWAY,
                 "nudge_failed",
@@ -1451,14 +1638,18 @@ async fn handle_release_session(
     state.clear_notified_blocks(&session_id);
     match removed {
         Some(session) => {
+            state.decrement_port_load(session.cdp_port);
             let should_close = query.close_tab && session.opened_new_tab;
             if should_close {
                 let _ = close_tab(
-                    state.config.cdp_port,
+                    session.cdp_port,
                     &session.target_id,
                     Duration::from_secs(2),
                 )
                 .await;
+            }
+            if state.config.warm_pool_size > 0 {
+                state.warm_notify.notify_one();
             }
             // Dropping `session` releases `_permit` immediately for the next queued workstation.
             Json(ReleaseSessionResponse {
@@ -1491,10 +1682,11 @@ fn spawn_orphan_reaper(state: Arc<BrokerState>, shutdown: CancellationToken) {
                         ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
                     };
                     for session in expired {
+                        state.decrement_port_load(session.cdp_port);
                         state.clear_notified_blocks(&session.session_id);
                         if session.opened_new_tab {
                             let _ = close_tab(
-                                state.config.cdp_port,
+                                session.cdp_port,
                                 &session.target_id,
                                 Duration::from_secs(2),
                             )
@@ -1503,6 +1695,92 @@ fn spawn_orphan_reaper(state: Arc<BrokerState>, shutdown: CancellationToken) {
                     }
                 }
             }
+        }
+    });
+}
+
+fn spawn_warm_pool_maintainer(state: Arc<BrokerState>, shutdown: CancellationToken) {
+    tokio::spawn(async move {
+        let target_size = state.config.warm_pool_size;
+        let mut interval = tokio::time::interval(Duration::from_secs(WARM_POOL_REFRESH_SEC));
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = state.warm_notify.notified() => {}
+                _ = interval.tick() => {}
+            }
+            if shutdown.is_cancelled() {
+                break;
+            }
+            // Prune expired warm tabs first.
+            let now = unix_now();
+            let mut stale = Vec::new();
+            let current_len = {
+                let mut pool = state.warm_tabs.lock().await;
+                let mut kept = VecDeque::with_capacity(pool.len());
+                while let Some(tab) = pool.pop_front() {
+                    if now.saturating_sub(tab.created_at_unix) <= WARM_TAB_MAX_AGE_SEC {
+                        kept.push_back(tab);
+                    } else {
+                        stale.push((tab.cdp_port, tab.target.id));
+                    }
+                }
+                *pool = kept;
+                pool.len()
+            };
+            for (port, id) in stale {
+                let _ = close_tab(port, &id, Duration::from_secs(2)).await;
+            }
+            if current_len >= target_size {
+                continue;
+            }
+            let needed = target_size - current_len;
+            for _ in 0..needed {
+                if shutdown.is_cancelled() {
+                    break;
+                }
+                let port = state.select_least_loaded_cdp_port();
+                let Ok(target) = open_tab(port, GEMINI_APP_URL, Duration::from_secs(5)).await
+                else {
+                    break;
+                };
+                let Some(ws_url) = target.web_socket_debugger_url.as_deref() else {
+                    let _ = close_tab(port, &target.id, Duration::from_secs(2)).await;
+                    break;
+                };
+                let Ok(cdp) = CdpClient::connect(ws_url, Duration::from_secs(5)).await else {
+                    let _ = close_tab(port, &target.id, Duration::from_secs(2)).await;
+                    break;
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(2), cdp.set_focus_emulation(true))
+                    .await;
+                let ready =
+                    wait_for_ready_or_block(&cdp, &state.selectors, Duration::from_secs(25))
+                        .await
+                        .ok()
+                        .is_some_and(|p| {
+                            p.input_ready
+                                && !p.login_redirect
+                                && !p.captcha_required
+                                && !p.approval_card_visible
+                                && !p.rate_limited
+                        });
+                if !ready {
+                    let _ = close_tab(port, &target.id, Duration::from_secs(2)).await;
+                    break;
+                }
+                state.warm_tabs.lock().await.push_back(WarmTab {
+                    cdp_port: port,
+                    target,
+                    cdp,
+                    created_at_unix: unix_now(),
+                });
+            }
+        }
+        // Clean up any remaining warm tabs on graceful shutdown.
+        let remaining: Vec<WarmTab> = state.warm_tabs.lock().await.drain(..).collect();
+        for tab in remaining {
+            let _ = close_tab(tab.cdp_port, &tab.target.id, Duration::from_secs(2)).await;
         }
     });
 }
@@ -1814,6 +2092,8 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             allow_cidrs: Vec::new(),
             cdp_port: 1, // unreachable loopback port for unit tests
+            cdp_ports: Vec::new(),
+            warm_pool_size: 0,
             token_file: token_file.to_path_buf(),
             hub_mcp_key_file: hub_key_file,
             state_dir: state_dir.to_path_buf(),
@@ -1823,8 +2103,13 @@ mod tests {
             notify_webhook: None,
             novnc_url: None,
         };
+        let cdp_ports = config.effective_cdp_ports();
         let state = Arc::new(BrokerState {
             config,
+            cdp_ports,
+            port_load: Mutex::new(HashMap::new()),
+            warm_tabs: AsyncMutex::new(VecDeque::new()),
+            warm_notify: Arc::new(Notify::new()),
             token: token_bytes,
             hub_mcp_key: hub_key_bytes,
             selectors: DomSelectors::default(),
@@ -2280,5 +2565,57 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(3), tunnel_task).await;
         mcp_srv.abort();
         broker_srv.abort();
+    }
+
+    #[test]
+    fn multi_cdp_pool_selects_least_loaded_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("broker.token");
+        let hub_key_file = dir.path().join("hub-mcp.key");
+        let token_bytes = load_or_generate_token(&token_file).unwrap();
+        let hub_key_bytes = load_or_generate_token(&hub_key_file).unwrap();
+        let config = BrokerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            allow_cidrs: Vec::new(),
+            cdp_port: 9222,
+            cdp_ports: vec![9222, 9223, 9224, 9223],
+            warm_pool_size: 0,
+            token_file,
+            hub_mcp_key_file: hub_key_file,
+            state_dir: dir.path().to_path_buf(),
+            selectors_path: None,
+            max_concurrency: 4,
+            default_ttl_sec: 60,
+            notify_webhook: None,
+            novnc_url: None,
+        };
+        let cdp_ports = config.effective_cdp_ports();
+        assert_eq!(cdp_ports, vec![9222, 9223, 9224]);
+        let state = BrokerState {
+            config,
+            cdp_ports,
+            port_load: Mutex::new(HashMap::new()),
+            warm_tabs: AsyncMutex::new(VecDeque::new()),
+            warm_notify: Arc::new(Notify::new()),
+            token: token_bytes,
+            hub_mcp_key: hub_key_bytes,
+            selectors: DomSelectors::default(),
+            slots: Arc::new(Semaphore::new(4)),
+            waiting_count: Arc::new(AtomicUsize::new(0)),
+            sessions: AsyncMutex::new(HashMap::new()),
+            cooldowns: Mutex::new(BTreeMap::new()),
+            notified_blocks: Mutex::new(HashSet::new()),
+            auth_failures: Mutex::new(HashMap::new()),
+            tunnel: Arc::new(AgentRegistry::new()),
+        };
+
+        assert_eq!(state.select_least_loaded_cdp_port(), 9222);
+        state.increment_port_load(9222);
+        assert_eq!(state.select_least_loaded_cdp_port(), 9223);
+        state.increment_port_load(9223);
+        assert_eq!(state.select_least_loaded_cdp_port(), 9224);
+        state.increment_port_load(9224);
+        state.decrement_port_load(9223);
+        assert_eq!(state.select_least_loaded_cdp_port(), 9223);
     }
 }

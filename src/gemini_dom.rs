@@ -428,7 +428,86 @@ pub async fn send_prompt(
     mention: Option<&str>,
     text: &str,
 ) -> Result<(), DomError> {
-    send_prompt_with_attempts(cdp, selectors, mention, text, 2).await
+    send_prompt_with_attempts(cdp, selectors, mention, text, 2, false).await
+}
+
+pub(crate) const DOM_STATE_BINDING_NAME: &str = "__gemrelayStateEvent";
+
+/// Inject an idempotent debounced `MutationObserver` on `document.body` that
+/// invokes `window.__gemrelayStateEvent(sig)` whenever Gemini generation or
+/// approval/sentinel state transitions occur. Used for event-driven long-poll
+/// probing in `gemrelay broker` without blind polling delays.
+pub(crate) async fn install_dom_observer(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+) -> Result<bool, DomError> {
+    let stop_json = serde_json::to_string(&selectors.stop_button).unwrap_or_else(|_| "[]".into());
+    let script = format!(
+        r#"(() => {{
+            if (typeof window.{DOM_STATE_BINDING_NAME} !== 'function') return false;
+            if (window.__gemrelayObserverInstalled) return true;
+            const stopSels = {stop_json};
+            let lastSig = '';
+            let timer = null;
+            const computeSig = () => {{
+                let gen = false;
+                for (const s of stopSels) {{
+                    try {{
+                        const el = document.querySelector(s);
+                        if (el && el.offsetParent !== null) {{ gen = true; break; }}
+                    }} catch (_) {{}}
+                }}
+                const bodyText = (document.body && document.body.innerText) ? document.body.innerText : '';
+                const hasDone = bodyText.includes('GEMRELAY_DONE:');
+                const lenBucket = Math.floor(bodyText.length / 256);
+                return (gen ? '1' : '0') + ':' + (hasDone ? '1' : '0') + ':' + lenBucket;
+            }};
+            const notify = () => {{
+                timer = null;
+                try {{
+                    const sig = computeSig();
+                    if (sig !== lastSig) {{
+                        lastSig = sig;
+                        window.{DOM_STATE_BINDING_NAME}(sig);
+                    }}
+                }} catch (_) {{}}
+            }};
+            lastSig = computeSig();
+            const obs = new MutationObserver(() => {{
+                if (timer !== null) return;
+                timer = setTimeout(notify, 40);
+            }});
+            const root = document.body || document.documentElement;
+            if (!root) return false;
+            obs.observe(root, {{ childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'disabled', 'class'] }});
+            window.__gemrelayObserverInstalled = true;
+            return true;
+        }})()"#
+    );
+    Ok(cdp
+        .eval_json(&script)
+        .await?
+        .as_bool()
+        .unwrap_or(false))
+}
+
+pub(crate) async fn send_prompt_with_mode(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    mention: Option<&str>,
+    text: &str,
+    background_only: bool,
+) -> Result<(), DomError> {
+    send_prompt_with_attempts(cdp, selectors, mention, text, 2, background_only).await
+}
+
+pub(crate) async fn send_follow_up_with_mode(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    text: &str,
+    background_only: bool,
+) -> Result<(), DomError> {
+    send_prompt_with_attempts(cdp, selectors, None, text, 1, background_only).await
 }
 
 pub(crate) async fn send_follow_up(
@@ -436,13 +515,18 @@ pub(crate) async fn send_follow_up(
     selectors: &DomSelectors,
     text: &str,
 ) -> Result<(), DomError> {
-    send_prompt_with_attempts(cdp, selectors, None, text, 1).await
+    send_prompt_with_attempts(cdp, selectors, None, text, 1, false).await
 }
 
-async fn prepare_interactive_focus(cdp: &CdpClient) -> Result<(), DomError> {
+async fn prepare_interactive_focus(
+    cdp: &CdpClient,
+    background_only: bool,
+) -> Result<(), DomError> {
     // Emulate page focus so unfocused, minimized, or Xvfb Chrome tabs still accept input & clicks.
     let _ = cdp.set_focus_emulation(true).await;
-    cdp.bring_to_front().await?;
+    if !background_only {
+        cdp.bring_to_front().await?;
+    }
     Ok(())
 }
 
@@ -471,21 +555,38 @@ fn expected_min_input_chars(text: &str) -> usize {
     }
 }
 
+async fn wait_for_input_chars(
+    cdp: &CdpClient,
+    selectors: &DomSelectors,
+    min_chars: usize,
+) -> Result<Option<usize>, DomError> {
+    let mut observed = None;
+    for delay_ms in [15u64, 30, 60, 100] {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        observed = read_input_text_len(cdp, selectors).await?;
+        if observed.is_none_or(|len| len >= min_chars) {
+            return Ok(observed);
+        }
+    }
+    Ok(observed)
+}
+
 async fn send_prompt_with_attempts(
     cdp: &CdpClient,
     selectors: &DomSelectors,
     mention: Option<&str>,
     text: &str,
     attempts: usize,
+    background_only: bool,
 ) -> Result<(), DomError> {
     probe_unblocked_page(cdp, selectors).await?;
-    prepare_interactive_focus(cdp).await?;
+    prepare_interactive_focus(cdp, background_only).await?;
     focus_input(cdp, selectors).await?;
 
     if let Some(app_name) = mention.filter(|m| !m.trim().is_empty()) {
         let app_name = app_name.trim().trim_start_matches('@');
         cdp.insert_text("@").await?;
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
         cdp.insert_text(app_name).await?;
 
         let mut clicked = false;
@@ -495,29 +596,27 @@ async fn send_prompt_with_attempts(
                 clicked = true;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
         }
         if !clicked {
             // Never press Enter here: submitting an incomplete @mention sends a stray chat turn.
             cdp.press_key("Escape", "Escape", 27).await?;
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
         cdp.insert_text(" ").await?;
     }
 
     insert_text_chunks(cdp, text).await?;
-    tokio::time::sleep(Duration::from_millis(200)).await;
 
     let min_chars = expected_min_input_chars(text);
     if min_chars > 0
-        && let Some(mut observed) = read_input_text_len(cdp, selectors).await?
+        && let Some(mut observed) = wait_for_input_chars(cdp, selectors, min_chars).await?
     {
         if observed == 0 {
-            prepare_interactive_focus(cdp).await?;
+            prepare_interactive_focus(cdp, background_only).await?;
             focus_input(cdp, selectors).await?;
             insert_text_chunks(cdp, text).await?;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            observed = read_input_text_len(cdp, selectors)
+            observed = wait_for_input_chars(cdp, selectors, min_chars)
                 .await?
                 .unwrap_or(min_chars);
         }
@@ -532,10 +631,12 @@ async fn send_prompt_with_attempts(
         if !clicked {
             cdp.press_key("Enter", "Enter", 13).await?;
         }
-        // Poll up to 3s for either Quill clearing the input or Stop button appearing.
+        // Adaptive poll up to 3s for either Quill clearing the input or Stop button appearing.
         let confirm_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut poll_ms = 25u64;
         while tokio::time::Instant::now() < confirm_deadline {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(poll_ms)).await;
+            poll_ms = (poll_ms * 2).min(150);
             // A lost observation leaves the first submit ambiguous. Propagate it
             // before the normal no-acknowledgement retry can submit again.
             if probe_unblocked_page(cdp, selectors).await?.generating

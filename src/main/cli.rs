@@ -275,6 +275,12 @@ pub(super) struct BrokerArgs {
     /// Loopback Chrome DevTools Protocol (CDP) port on this Chrome host (default 9222).
     #[arg(long)]
     pub(super) cdp_port: Option<u16>,
+    /// Comma-separated list of loopback Chrome CDP ports for multi-instance pooling (e.g. 9222,9223; or GEMRELAY_BROKER_CDP_PORTS env).
+    #[arg(long = "cdp-ports", value_delimiter = ',')]
+    pub(super) cdp_ports: Vec<u16>,
+    /// Number of pre-warmed gemini.google.com/app tabs kept ready in the background (default 1; 0 disables; or GEMRELAY_BROKER_WARM_POOL env).
+    #[arg(long = "warm-pool")]
+    pub(super) warm_pool_size: Option<usize>,
     /// Path to the 43-char 256-bit Bearer token file (auto-created with 0600 if missing; default .runtime/broker.token).
     #[arg(long)]
     pub(super) token_file: Option<PathBuf>,

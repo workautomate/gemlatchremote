@@ -19,6 +19,8 @@ use crate::runtime_state::{
 use crate::sandbox::strip_verbatim_prefix;
 
 const MAX_PATCH_BYTES: usize = 8 * 1024 * 1024;
+const WARM_POOL_DIR: &str = ".warm-pool";
+const MAX_WARM_WORKTREES: usize = 2;
 
 pub async fn prepare(root: &Path, id: &str, request: &ManagedTaskRequest) -> io::Result<Lease> {
     crate::runtime_state::validate_task_id(id)?;
@@ -155,15 +157,17 @@ pub async fn create(lease: &Lease, runtime: &RuntimeState) -> io::Result<()> {
     let Some(isolation) = &lease.isolation else {
         return Ok(());
     };
-    checked(
-        isolation_git(&isolation.repo_root, runtime)
-            .args(["worktree", "add", "--no-track", "-b", &isolation.branch])
-            .arg(strip_verbatim_prefix(&isolation.worktree_path))
-            .arg(&isolation.base),
-        "create isolation worktree",
-        16 * 1024,
-    )
-    .await?;
+    if !try_claim_warm_worktree(isolation, runtime).await {
+        checked(
+            isolation_git(&isolation.repo_root, runtime)
+                .args(["worktree", "add", "--no-track", "-b", &isolation.branch])
+                .arg(strip_verbatim_prefix(&isolation.worktree_path))
+                .arg(&isolation.base),
+            "create isolation worktree",
+            16 * 1024,
+        )
+        .await?;
+    }
     if !lease.active_root.is_dir()
         || !fs::canonicalize(&lease.active_root)?.starts_with(&isolation.worktree_path)
     {
@@ -657,6 +661,9 @@ pub async fn remove(lease: &Lease, runtime: &RuntimeState) -> io::Result<()> {
             return Err(io::Error::other("refusing to remove a relocated worktree"));
         }
         verify_cleanup(lease, runtime).await?;
+        if try_recycle_to_warm_pool(isolation, runtime).await && !isolation.worktree_path.exists() {
+            return Ok(());
+        }
         let mut last = None;
         for delay in [0, 100, 300, 800] {
             tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -710,4 +717,132 @@ async fn checked(cmd: &mut Command, label: &str, limit: usize) -> io::Result<Str
         )));
     }
     Ok(result.stdout)
+}
+
+fn worktree_pool_disabled() -> bool {
+    env::var("GEMRELAY_DISABLE_WORKTREE_POOL")
+        .ok()
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
+}
+
+fn warm_pool_dir(isolation: &Isolation) -> Option<PathBuf> {
+    isolation.worktree_path.parent().map(|p| p.join(WARM_POOL_DIR))
+}
+
+async fn try_claim_warm_worktree(isolation: &Isolation, runtime: &RuntimeState) -> bool {
+    if worktree_pool_disabled() {
+        return false;
+    }
+    let Some(pool_dir) = warm_pool_dir(isolation) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(&pool_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if !candidate.is_dir() {
+            continue;
+        }
+        let moved = checked(
+            isolation_git(&isolation.repo_root, runtime)
+                .args(["worktree", "move", "--"])
+                .arg(strip_verbatim_prefix(&candidate))
+                .arg(strip_verbatim_prefix(&isolation.worktree_path)),
+            "claim warm worktree",
+            16 * 1024,
+        )
+        .await;
+        if moved.is_err() {
+            continue;
+        }
+        let reset = checked(
+            isolation_git(&isolation.worktree_path, runtime).args([
+                "checkout",
+                "--no-track",
+                "-B",
+                &isolation.branch,
+                &isolation.base,
+            ]),
+            "reset warm worktree branch",
+            16 * 1024,
+        )
+        .await;
+        let cleaned = if reset.is_ok() {
+            checked(
+                isolation_git(&isolation.worktree_path, runtime).args(["clean", "-fdx"]),
+                "clean warm worktree",
+                16 * 1024,
+            )
+            .await
+        } else {
+            Err(io::Error::other("reset failed"))
+        };
+        if reset.is_ok() && cleaned.is_ok() {
+            return true;
+        }
+        // Failed to re-initialize the claimed worktree; remove it cleanly and fall back to fresh add.
+        let _ = checked(
+            isolation_git(&isolation.repo_root, runtime)
+                .args(["worktree", "remove", "--force", "--"])
+                .arg(strip_verbatim_prefix(&isolation.worktree_path)),
+            "discard broken warm worktree",
+            16 * 1024,
+        )
+        .await;
+    }
+    false
+}
+
+async fn try_recycle_to_warm_pool(isolation: &Isolation, runtime: &RuntimeState) -> bool {
+    if worktree_pool_disabled() {
+        return false;
+    }
+    let Some(pool_dir) = warm_pool_dir(isolation) else {
+        return false;
+    };
+    if fs::create_dir_all(&pool_dir).is_err() {
+        return false;
+    }
+    let existing = fs::read_dir(&pool_dir)
+        .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count())
+        .unwrap_or(MAX_WARM_WORKTREES);
+    if existing >= MAX_WARM_WORKTREES {
+        return false;
+    }
+    if checked(
+        isolation_git(&isolation.worktree_path, runtime).args(["checkout", "--detach", "HEAD"]),
+        "detach warm worktree",
+        16 * 1024,
+    )
+    .await
+    .is_err()
+    {
+        return false;
+    }
+    if checked(
+        isolation_git(&isolation.worktree_path, runtime).args(["clean", "-fdx"]),
+        "clean recycled worktree",
+        16 * 1024,
+    )
+    .await
+    .is_err()
+    {
+        return false;
+    }
+    let pool_slot = pool_dir.join(format!("warm-{}-{}", std::process::id(), Utc::now().timestamp_millis()));
+    checked(
+        isolation_git(&isolation.repo_root, runtime)
+            .args(["worktree", "move", "--"])
+            .arg(strip_verbatim_prefix(&isolation.worktree_path))
+            .arg(strip_verbatim_prefix(&pool_slot)),
+        "recycle worktree to warm pool",
+        16 * 1024,
+    )
+    .await
+    .is_ok()
 }
