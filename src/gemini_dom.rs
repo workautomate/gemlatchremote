@@ -484,11 +484,7 @@ pub(crate) async fn install_dom_observer(
             return true;
         }})()"#
     );
-    Ok(cdp
-        .eval_json(&script)
-        .await?
-        .as_bool()
-        .unwrap_or(false))
+    Ok(cdp.eval_json(&script).await?.as_bool().unwrap_or(false))
 }
 
 pub(crate) async fn send_prompt_with_mode(
@@ -518,7 +514,11 @@ pub(crate) async fn send_follow_up(
     send_prompt_with_attempts(cdp, selectors, None, text, 1, false).await
 }
 
-async fn prepare_interactive_focus(
+async fn prepare_interactive_focus(cdp: &CdpClient) -> Result<(), DomError> {
+    prepare_interactive_focus_mode(cdp, false).await
+}
+
+async fn prepare_interactive_focus_mode(
     cdp: &CdpClient,
     background_only: bool,
 ) -> Result<(), DomError> {
@@ -580,7 +580,7 @@ async fn send_prompt_with_attempts(
     background_only: bool,
 ) -> Result<(), DomError> {
     probe_unblocked_page(cdp, selectors).await?;
-    prepare_interactive_focus(cdp, background_only).await?;
+    prepare_interactive_focus_mode(cdp, background_only).await?;
     focus_input(cdp, selectors).await?;
 
     if let Some(app_name) = mention.filter(|m| !m.trim().is_empty()) {
@@ -613,7 +613,7 @@ async fn send_prompt_with_attempts(
         && let Some(mut observed) = wait_for_input_chars(cdp, selectors, min_chars).await?
     {
         if observed == 0 {
-            prepare_interactive_focus(cdp, background_only).await?;
+            prepare_interactive_focus_mode(cdp, background_only).await?;
             focus_input(cdp, selectors).await?;
             insert_text_chunks(cdp, text).await?;
             observed = wait_for_input_chars(cdp, selectors, min_chars)

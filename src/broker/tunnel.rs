@@ -623,20 +623,19 @@ impl AgentRegistry {
         let now = unix_now();
 
         // Mode A priority 1: sticky Mcp-Session-Id route.
-        let sticky_target = if let Some(session_id) =
-            mcp_session_id.map(str::trim).filter(|s| !s.is_empty())
-        {
-            let mut routing = self.routing.write().unwrap_or_else(|e| e.into_inner());
-            routing.mcp_session_routes.retain(|_, route| {
-                now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC
-            });
-            routing.mcp_session_routes.get_mut(session_id).map(|route| {
-                route.last_used_unix = now;
-                (session_id.to_owned(), route.client_id.clone())
-            })
-        } else {
-            None
-        };
+        let sticky_target =
+            if let Some(session_id) = mcp_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let mut routing = self.routing.write().unwrap_or_else(|e| e.into_inner());
+                routing.mcp_session_routes.retain(|_, route| {
+                    now.saturating_sub(route.last_used_unix) < MCP_SESSION_ROUTE_TTL_SEC
+                });
+                routing.mcp_session_routes.get_mut(session_id).map(|route| {
+                    route.last_used_unix = now;
+                    (session_id.to_owned(), route.client_id.clone())
+                })
+            } else {
+                None
+            };
 
         if let Some((session_id, target)) = sticky_target {
             let agents = self.agents.read().unwrap_or_else(|e| e.into_inner());
@@ -1173,7 +1172,7 @@ mod tests {
             "pc-beta"
         );
 
-        reg.inner.lock().unwrap().last_active_client_id = None;
+        reg.routing.write().unwrap().last_active_client_id = None;
         let conflict = reg.resolve_target(None, None, &[]).unwrap_err();
         assert_eq!(conflict.0, StatusCode::CONFLICT);
         assert_eq!(conflict.1, "ambiguous_agent_target");

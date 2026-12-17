@@ -1551,13 +1551,13 @@ async fn handle_nudge_session(
     )
     .await
     .map_err(|e| {
-            broker_err(
-                StatusCode::BAD_GATEWAY,
-                "nudge_failed",
-                format!("CDP follow-up send failed: {e}"),
-                None,
-            )
-        })?;
+        broker_err(
+            StatusCode::BAD_GATEWAY,
+            "nudge_failed",
+            format!("CDP follow-up send failed: {e}"),
+            None,
+        )
+    })?;
     Ok(Json(NudgeSessionResponse { ok: true }))
 }
 
@@ -1641,12 +1641,8 @@ async fn handle_release_session(
             state.decrement_port_load(session.cdp_port);
             let should_close = query.close_tab && session.opened_new_tab;
             if should_close {
-                let _ = close_tab(
-                    session.cdp_port,
-                    &session.target_id,
-                    Duration::from_secs(2),
-                )
-                .await;
+                let _ =
+                    close_tab(session.cdp_port, &session.target_id, Duration::from_secs(2)).await;
             }
             if state.config.warm_pool_size > 0 {
                 state.warm_notify.notify_one();

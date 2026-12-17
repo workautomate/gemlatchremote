@@ -730,7 +730,10 @@ fn worktree_pool_disabled() -> bool {
 }
 
 fn warm_pool_dir(isolation: &Isolation) -> Option<PathBuf> {
-    isolation.worktree_path.parent().map(|p| p.join(WARM_POOL_DIR))
+    isolation
+        .worktree_path
+        .parent()
+        .map(|p| p.join(WARM_POOL_DIR))
 }
 
 async fn try_claim_warm_worktree(isolation: &Isolation, runtime: &RuntimeState) -> bool {
@@ -834,7 +837,10 @@ async fn try_recycle_to_warm_pool(isolation: &Isolation, runtime: &RuntimeState)
     {
         return false;
     }
-    let pool_slot = pool_dir.join(format!("warm-{}-{}", std::process::id(), Utc::now().timestamp_millis()));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let pool_slot = pool_dir.join(format!("warm-{}-{stamp}", std::process::id()));
     checked(
         isolation_git(&isolation.repo_root, runtime)
             .args(["worktree", "move", "--"])
