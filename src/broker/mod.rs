@@ -7,6 +7,7 @@
 
 pub mod agent_tunnel;
 pub mod client;
+pub mod mcp_fallback;
 pub mod protocol;
 pub mod server;
 pub mod tunnel;
