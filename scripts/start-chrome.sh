@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Launch Chrome with loopback-only CDP (127.0.0.1:9222) and an isolated profile
-# for the GemLatch Remote Chrome Broker host (Linux / macOS).
+# for the GemRelay Remote Chrome Broker host (Linux / macOS).
 set -euo pipefail
 
 CDP_PORT="${CDP_PORT:-9222}"
-PROFILE_DIR="${PROFILE_DIR:-$HOME/.gemlatch-chrome-profile}"
+PROFILE_DIR="${PROFILE_DIR:-$HOME/.gemrelay-chrome-profile}"
 PROFILE_NAME="${PROFILE_NAME:-}"
 START_URL="${START_URL:-https://gemini.google.com/app}"
 CHROME_BIN="${CHROME_BIN:-}"

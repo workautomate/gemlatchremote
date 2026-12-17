@@ -1,7 +1,7 @@
 """Activate repository quality rules only after the new workflow passes on main.
 
 Requires authenticated gh with repository administration permission. Dry-run is
-the default; --apply updates only the named GemLatch ruleset, preserving others.
+the default; --apply updates only the named GemRelay ruleset, preserving others.
 """
 import argparse
 import json
@@ -19,7 +19,7 @@ def api(path, method="GET", body=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo", default="DicSeek/gemlatch")
+    parser.add_argument("--repo", default="workautomate/gemrelay")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     prefix = f"repos/{args.repo}"
@@ -34,7 +34,7 @@ def main():
         raise SystemExit("Expected one successful required-quality check from GitHub Actions on current main; deploy workflow first")
     check = candidates[0]
     payload = {
-        "name": "GemLatch required quality", "target": "branch", "enforcement": "active",
+        "name": "GemRelay required quality", "target": "branch", "enforcement": "active",
         "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
         "rules": [{"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": check["name"], "integration_id": check["app"]["id"]}],
@@ -51,7 +51,7 @@ def main():
     rulesets = api(f"{prefix}/rulesets")
     matches = [rule for rule in rulesets if rule["name"] == payload["name"]]
     if len(matches) > 1:
-        raise SystemExit("Duplicate GemLatch rulesets require manual reconciliation")
+        raise SystemExit("Duplicate GemRelay rulesets require manual reconciliation")
     endpoint = f"{prefix}/rulesets" + (f"/{matches[0]['id']}" if matches else "")
     updated = api(endpoint, "PUT" if matches else "POST", payload)
     actual = api(f"{prefix}/rulesets/{updated['id']}")

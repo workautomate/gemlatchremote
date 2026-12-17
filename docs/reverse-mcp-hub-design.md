@@ -1,14 +1,14 @@
-# GemLatch Remote v0.8.0 架构设计：Reverse MCP Hub 与 OS 级沙盒增强
+# GemRelay v0.8.0 架构设计：Reverse MCP Hub 与 OS 级沙盒增强
 
 > 编制日期：2026-12-16  
-> 适用仓库：`workautomate/gemlatchremote`（M1 & M2 已于 `v0.8.0` 落地发布，M3 规划中）  
+> 适用仓库：`workautomate/gemrelay`（M1 & M2 已于 `v0.8.0` 落地发布，M3 规划中）  
 > 核心灵感：借鉴官方 Gemini Desktop App（`GeminiConnector.exe`）的 **控制面 / 执行面分离 + 反向长连接穿透 + OS 级强沙盒 + 写前快照 TTL** 范式，全部使用开放标准 MCP 协议与纯 Rust 单二进制实现。
 
 ---
 
 ## 1. 背景与待解决的痛点
 
-在 `v0.7.0` 中，`gemlatchremote` 已经完成了 Chrome 宿主机与开发机的解耦，但 Mode 2（`delegate` 闭环委派）在多开发机场景下仍存在三项运维摩擦：
+在 `v0.7.0` 中，`gemrelay` 已经完成了 Chrome 宿主机与开发机的解耦，但 Mode 2（`delegate` 闭环委派）在多开发机场景下仍存在三项运维摩擦：
 
 1. **双隧道部署负担**：Chrome 宿主机已部署 `cloudflared` / `Caddy` 暴露 `broker`（`:3007`），但**每台内网开发机仍需单独运行一根 `cloudflared` 或 `ngrok` 隧道**将本机 `:3006` 暴露到公网供 Gemini Web 回调。
 2. **多机 `@AppName` 维护成本**：每新增或切换一台开发机（笔记本 / WSL / 公司内网机 / ARM64 云主机），都要在 Gemini Web Developer Mode 里单独注册或修改 Custom MCP App URL。
@@ -17,7 +17,7 @@
 ### 设计目标
 
 - **开发机零公网隧道、零端口暴露**：开发机以纯内网出站方式主动连接 Broker（`wss://.../broker/v1/agent-ws` 全双工 WebSocket），由 Broker 统一承接 Gemini Web 云端 MCP 回调并反向路由回开发机。
-- **Gemini Web 只需配置一个固定 `@gemlatch`**：单 `@AppName` 自动跟随当前持有 Chrome 槽位的开发机，同时保留按 `client_id` 显式路由以支持多机并发。
+- **Gemini Web 只需配置一个固定 `@gemrelay`**：单 `@AppName` 自动跟随当前持有 Chrome 槽位的开发机，同时保留按 `client_id` 显式路由以支持多机并发。
 - **零重写现有 MCP 引擎 + Binary 零膨胀传输**：采用 **HTTP-over-WebSocket 多路复用**（`axum/ws` + `tokio-tungstenite/rustls-tls-webpki-roots`），控制消息走 JSON Text 帧，请求/响应正文走原生 **Binary 帧**（零 Base64 膨胀与逐块 HTTP 开销），完整透传 `rmcp` Streamable HTTP（含 `Mcp-Session-Id` 与 SSE `text/event-stream`），开发机 `AgentTools`、脱敏、CAS 补丁、Worktree 与验收门零改动。
 - **维持既有安全与单二进制红线**：代码不出开发机、CDP 锁死宿主机 `127.0.0.1:9222`、不引入重型三方依赖，面向资源充足的专用 Chrome 宿主机（Windows PC / 2C16G+ Linux 服务器）与多开发机并发场景设计。
 
@@ -29,13 +29,13 @@
 开发机 A / B / N（纯内网，零公网隧道）                  专用宿主机 / 公网入口（唯一 HTTPS 域名）
 ┌────────────────────────────────────────┐            ┌──────────────────────────────────────────────┐
 │ AI Coding Agent (Claude/Codex/Cursor)  │            │  cloudflared / Caddy (TLS 终结，443)          │
-│   │ gemlatch delegate --broker-url ... │            │   ├── /broker/v1/*  (Bearer + CF Access)     │
+│   │ gemrelay delegate --broker-url ... │            │   ├── /broker/v1/*  (Bearer + CF Access)     │
 │   ▼                                    │            │   └── /mcp/*        (独立 hub_mcp_key)        │
-│ gemlatch 本地网关 (127.0.0.1:3006)     │            └───────────────────────┬──────────────────────┘
+│ gemrelay 本地网关 (127.0.0.1:3006)     │            └───────────────────────┬──────────────────────┘
 │   ├── Local Task Bus / Worktree / 验收 │                                    │
 │   ├── rmcp Streamable HTTP (/mcp/...)  │                                    ▼
 │   └── AgentTunnel 协程 (--connect-broker)           ┌──────────────────────────────────────────────┐
-│          │                             │            │ gemlatch broker (127.0.0.1:3007)             │
+│          │                             │            │ gemrelay broker (127.0.0.1:3007)             │
 │          │ ① 主动出站 WSS 反向长连接    │            │   ├── Chrome CDP 槽位队列 / 冷却表            │
 │          │    (RegisterDevice + 心跳)  ├───────────▶│   ├── AgentRegistry (在线开发机连接池)         │
 │          │                             │            │   ├── Reverse MCP Router                     │
@@ -43,7 +43,7 @@
 │          │     与 SSE 流式响应          │            │   │     • /mcp/by-client/<id>/<hub_key>      │
 └──────────┴─────────────────────────────┘            │   └── 本机回环 CDP (127.0.0.1:9222) → Chrome   │
                                                       └───────────────────────▲──────────────────────┘
-                                                                              │ ③ 唯一固定 @gemlatch
+                                                                              │ ③ 唯一固定 @gemrelay
                                                                       Gemini Web 云端
 ```
 
@@ -74,7 +74,7 @@
      "protocol_version": 1,
      "client_id": "dev-laptop",
      "mention": "dev-laptop",
-     "workspace_hint": "gemlatch",
+     "workspace_hint": "gemrelay",
      "version": "0.8.2",
      "max_inflight": 64
    }
@@ -101,16 +101,16 @@
 - **数据帧（`Message::Binary`，零 Base64 开销）**：`[4-byte big-endian meta_len][UTF-8 JSON BinaryChunkMeta { kind: "req_body" | "resp_body", req_id, eof }][raw body bytes]`，默认单块 `1 MiB`（单帧上限 `4 MiB`，总请求体上限 `16 MiB`）。
 - **保活**：Broker 每 `20s` 发送原生 WebSocket `Ping`，任意侧 `60s` 无帧交互判定对端掉线并立即清理路由与在途请求。
 
-### 3.3 多开发机路由规则（单 `@gemlatch` + 显式前缀双模式）
+### 3.3 多开发机路由规则（单 `@gemrelay` + 显式前缀双模式）
 
 Broker 暴露两组公开 MCP 入口（均要求路径携带 `hub_mcp_key` 并通过常量时间校验，自动附加 `X-Accel-Buffering: no` 防止 Caddy / Cloudflare 缓冲 SSE）：
 
-1. **模式 A：单 `@gemlatch` 动态槽位路由（推荐默认）**
+1. **模式 A：单 `@gemrelay` 动态槽位路由（推荐默认）**
    - 入口：`ANY /mcp/{hub_mcp_key}`
    - 路由优先级：
      1. **粘性会话优先**：若请求带 `Mcp-Session-Id` 且命中 Broker 内存中的 `mcp_session_routes[session_id] -> client_id`（TTL `30m`，每次请求续期），直接发往对应开发机，保证多轮工具调用不串机。
      2. **活跃槽位绑定**：对于新的 `initialize` 请求（无 `Mcp-Session-Id`），若当前 `max_concurrency == 1` 且存在活跃的 `delegate` 会话（`ActiveSession.client_id`），直接绑定到该 `client_id` 并记录 `mcp_session_routes`。
-     3. **单在线兜底 / 默认开发机**：若无活跃 `delegate` 会话（例如用户在 Gemini Web 手工 `@gemlatch` 聊天），当在线开发机恰好只有 1 台时自动路由到该机；多台在线时回落到 `broker.toml` 配置的 `default_mcp_client_id`；均未命中则返回 `503 Service Unavailable`（清晰提示当前在线 `client_id` 列表）。
+     3. **单在线兜底 / 默认开发机**：若无活跃 `delegate` 会话（例如用户在 Gemini Web 手工 `@gemrelay` 聊天），当在线开发机恰好只有 1 台时自动路由到该机；多台在线时回落到 `broker.toml` 配置的 `default_mcp_client_id`；均未命中则返回 `503 Service Unavailable`（清晰提示当前在线 `client_id` 列表）。
 2. **模式 B：显式设备前缀路由（多机并发零歧义）**
    - 入口：`ANY /mcp/by-client/{client_id}/{hub_mcp_key}`
    - 直接按 `client_id` 查 `AgentRegistry`，不依赖槽位绑定，适合 `max_concurrency > 1` 或长期固定绑定某台主机的场景。
@@ -123,9 +123,9 @@ Broker 暴露两组公开 MCP 入口（均要求路径携带 `hub_mcp_key` 并�
 | :--- | :--- |
 | **Cloudflare Tunnel 100s 空闲断连** | 1) WS 控制通道每 `20s` 发送 Ping/Pong；2) 对 `text/event-stream` 长响应，Hub 每 `15s` 无数据块时自动注入 SSE 注释帧 `: keepalive\n\n`，防止长耗时 `scoped_exec`（如 `cargo test`）被边缘网关掐断。 |
 | **流控与防慢消费者积压** | 1) 每个 `AgentConnection` 写队列使用有界通道 `mpsc::channel(256)`（防异常断连内存泄漏）；2) 单机最大并发 `max_inflight = 64`（可配置）；3) 请求体上限 `16 MiB`（对齐 `MAX_MCP_BODY_BYTES`），单帧上限 `4 MiB`；4) 响应流直接通过 Axum `Body::from_stream` 零等待透传，降低首字节延迟。 |
-| **开发机网络闪断 / 休眠唤醒** | 开发机 `AgentTunnel` 内置指数退避 + ±30% 抖动自动重连（`1s → 2s → 4s → ... → 30s`），支持主地址 `broker_url` 与 `broker_fallback_url` 自动切换，重连后无需重启本地 `gemlatch` 网关。 |
-| **本机重启或切换工作区** | `gemlatch` 本地网关支持 `/local/workspace` 热切，且 `AgentTunnel` 只代理到 `127.0.0.1:<port>`，工作区切换对反向隧道完全透明；隧道掉线不阻塞本机 CLI 与本地任务总线。 |
-| **可观测性与诊断** | 1) `GET /broker/v1/health` 新增 `connected_agents: Vec<ConnectedAgentSummary>`（`client_id`、`connected_since_unix`、`last_pong_unix`、`inflight`）；2) `gemlatch doctor` 新增 `reverse_mcp_hub` 检查项，验证本机 `client_id` 是否在线注册。 |
+| **开发机网络闪断 / 休眠唤醒** | 开发机 `AgentTunnel` 内置指数退避 + ±30% 抖动自动重连（`1s → 2s → 4s → ... → 30s`），支持主地址 `broker_url` 与 `broker_fallback_url` 自动切换，重连后无需重启本地 `gemrelay` 网关。 |
+| **本机重启或切换工作区** | `gemrelay` 本地网关支持 `/local/workspace` 热切，且 `AgentTunnel` 只代理到 `127.0.0.1:<port>`，工作区切换对反向隧道完全透明；隧道掉线不阻塞本机 CLI 与本地任务总线。 |
+| **可观测性与诊断** | 1) `GET /broker/v1/health` 新增 `connected_agents: Vec<ConnectedAgentSummary>`（`client_id`、`connected_since_unix`、`last_pong_unix`、`inflight`）；2) `gemrelay doctor` 新增 `reverse_mcp_hub` 检查项，验证本机 `client_id` 是否在线注册。 |
 
 ---
 
@@ -144,7 +144,7 @@ Broker 暴露两组公开 MCP 入口（均要求路径携带 `hub_mcp_key` 并�
 
 针对 Windows 上开启 `--enable-shell-exec` 或白名单脚本执行时的 OS 级隔离短板，新增 Opt-in 标志 `--windows-appcontainer`（默认关闭，仅 Windows 生效，复用已在 `Cargo.toml` 中的 `windows-sys`）：
 
-1. **Profile 创建**：启动时通过 `CreateAppContainerProfile` 创建独立低权限容器（如 `GemLatch.Sandbox.<workspace_hash>`），获取其 `PSID`。
+1. **Profile 创建**：启动时通过 `CreateAppContainerProfile` 创建独立低权限容器（如 `GemRelay.Sandbox.<workspace_hash>`），获取其 `PSID`。
 2. **最小目录 ACL 授权**：通过 `SetNamedSecurityInfoW` 仅向该 AppContainer SID 授予：
    - `--root`：读写执行（允许构建与测试）
    - `--read-root`：只读
@@ -169,7 +169,7 @@ Broker 暴露两组公开 MCP 入口（均要求路径携带 `hub_mcp_key` 并�
 | `src/broker/server.rs` | 修改 | 挂载 `/broker/v1/agent-ws`、`/mcp/{hub_key}`、`/mcp/by-client/{client_id}/{hub_key}`；生成/加载 `hub-mcp.key`；`BrokerHealthResponse` 增加 `connected_agents` |
 | `src/broker/protocol.rs` | 修改 | 新增 `ConnectedAgentSummary`，扩展 `BrokerHealthResponse`（向后兼容 `#[serde(default)]`） |
 | `src/main/cli.rs` & `src/main.rs` | 修改 | 网关主命令新增 `--connect-broker` / `--broker-url` / `--broker-fallback-url` / `--broker-token-file` / `--client-id` 与 `--snapshot-retention-hours`、`--windows-appcontainer` |
-| `src/main/setup_ui.rs` | 修改 | `gemlatch setup` 与 `gemlatch config import` 支持展示唯一公网 `@gemlatch` MCP URL 并一键同步开发机反向隧道配置 |
+| `src/main/setup_ui.rs` | 修改 | `gemrelay setup` 与 `gemrelay config import` 支持展示唯一公网 `@gemrelay` MCP URL 并一键同步开发机反向隧道配置 |
 | `src/snapshot.rs` | 修改 | 增加按 `retention_hours` 清理过期快照逻辑（保护 pending restore 引用） |
 | `src/process.rs` | 修改 | Windows 分支新增 Opt-in `AppContainer` 启动路径 |
 
@@ -182,7 +182,7 @@ Broker 暴露两组公开 MCP 入口（均要求路径携带 `hub_mcp_key` 并�
 - 已跑通“开发机无隧道 `--connect-broker` → Broker 统一 `/mcp/<hub_key>` → 槽位归属自动路由 → 流式 SSE 工具执行 → 断线重连”，含完整回环端到端集成测试。
 
 ### M2：配置闭环与运维补强（已完成 · `v0.8.0`）
-- 已将 Reverse MCP Hub 接入 `gemlatch setup`（Web 配置中心一键复制唯一的 `@gemlatch` URL）、`gemlatch config import` 与 `gemlatch doctor`（PR #42）。
+- 已将 Reverse MCP Hub 接入 `gemrelay setup`（Web 配置中心一键复制唯一的 `@gemrelay` URL）、`gemrelay config import` 与 `gemrelay doctor`（PR #42）。
 - 已落地快照 `--snapshot-retention-hours` 自动清理（默认 `72`，保护 pending `restore.json` 引用）与 `GET/POST/DELETE /local/read-roots` 动态挂载。
 
 ### M3：Windows `AppContainer` 强沙盒（规划中）

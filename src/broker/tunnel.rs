@@ -1,6 +1,6 @@
 //! Reverse MCP Hub tunnel registry and full-duplex WebSocket multiplexing.
 //!
-//! Runs inside `gemlatch broker` on the Chrome host:
+//! Runs inside `gemrelay broker` on the Chrome host:
 //! - Workstations establish a single outbound full-duplex WebSocket (`GET /broker/v1/agent-ws`)
 //!   authenticated with the broker Bearer token (plus optional Cloudflare Access headers).
 //! - Gemini Web sends standard Streamable HTTP MCP requests to `/mcp/{hub_key}` (Mode A)
@@ -287,7 +287,7 @@ impl AgentRegistry {
                         }
                         Err(err) => {
                             crate::log_warn!(
-                                target: "gemlatch::broker::tunnel",
+                                target: "gemrelay::broker::tunnel",
                                 "invalid Hello frame on /broker/v1/agent-ws: {err}"
                             );
                             let _ = socket.close().await;
@@ -305,7 +305,7 @@ impl AgentRegistry {
             hello;
         if protocol_version != TUNNEL_PROTOCOL_VERSION {
             crate::log_warn!(
-                target: "gemlatch::broker::tunnel",
+                target: "gemrelay::broker::tunnel",
                 "rejected agent with unsupported protocol_version={protocol_version}"
             );
             let _ = socket.close().await;
@@ -315,7 +315,7 @@ impl AgentRegistry {
         let client_id = raw_client_id.trim().to_owned();
         if !is_valid_client_id(&client_id) {
             crate::log_warn!(
-                target: "gemlatch::broker::tunnel",
+                target: "gemrelay::broker::tunnel",
                 "rejected agent with invalid client_id"
             );
             let _ = socket.close().await;
@@ -399,7 +399,7 @@ impl AgentRegistry {
                 Ok(Some(Ok(m))) => m,
                 Ok(Some(Err(err))) => {
                     crate::log_debug!(
-                        target: "gemlatch::broker::tunnel",
+                        target: "gemrelay::broker::tunnel",
                         "agent '{client_id}' ({connection_id}) ws read error: {err}"
                     );
                     break;
@@ -407,7 +407,7 @@ impl AgentRegistry {
                 Ok(None) => break,
                 Err(_) => {
                     crate::log_warn!(
-                        target: "gemlatch::broker::tunnel",
+                        target: "gemrelay::broker::tunnel",
                         "agent '{client_id}' ({connection_id}) heartbeat timed out after {HEARTBEAT_TIMEOUT_SEC}s"
                     );
                     break;
@@ -434,7 +434,7 @@ impl AgentRegistry {
                     Ok(_) => {}
                     Err(err) => {
                         crate::log_warn!(
-                            target: "gemlatch::broker::tunnel",
+                            target: "gemrelay::broker::tunnel",
                             "ignoring malformed control frame from '{client_id}': {err}"
                         );
                     }
@@ -452,7 +452,7 @@ impl AgentRegistry {
                     Ok(_) => {}
                     Err(err) => {
                         crate::log_warn!(
-                            target: "gemlatch::broker::tunnel",
+                            target: "gemrelay::broker::tunnel",
                             "ignoring malformed binary frame from '{client_id}': {err}"
                         );
                     }
@@ -512,12 +512,12 @@ impl AgentRegistry {
                 "workstation reconnected with a new WebSocket tunnel",
             );
             crate::log_info!(
-                target: "gemlatch::broker::tunnel",
+                target: "gemrelay::broker::tunnel",
                 "agent '{client_id}' replaced prior tunnel {old_conn} with {connection_id}"
             );
         } else {
             crate::log_info!(
-                target: "gemlatch::broker::tunnel",
+                target: "gemrelay::broker::tunnel",
                 "agent '{client_id}' connected on WebSocket tunnel {connection_id} (max_inflight={max_inflight})"
             );
         }
@@ -546,7 +546,7 @@ impl AgentRegistry {
         );
         if removed {
             crate::log_info!(
-                target: "gemlatch::broker::tunnel",
+                target: "gemrelay::broker::tunnel",
                 "agent '{client_id}' disconnected from tunnel {connection_id}"
             );
         }

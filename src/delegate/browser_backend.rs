@@ -2,7 +2,7 @@
 //!
 //! Allows the workstation watchdog to drive either:
 //! - `LocalCdp`: existing same-machine loopback Chrome CDP (`127.0.0.1:9222`), or
-//! - `RemoteBroker`: a dedicated Chrome Host running `gemlatch broker`.
+//! - `RemoteBroker`: a dedicated Chrome Host running `gemrelay broker`.
 
 use std::fs;
 use std::path::PathBuf;

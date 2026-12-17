@@ -2,28 +2,28 @@
 
 ## Architecture & Modes
 
-GemLatch is a single Rust binary (`rmcp` + `axum` + `tokio` + `syn` + `ignore`) that exposes a stateless Streamable HTTP MCP gateway (`2025-11-25` and `2025-03-26`) usable with **any codebase** (Python, TypeScript/JS, Go, Rust, C++, etc.). On `initialize`, `SERVER_INSTRUCTIONS` is automatically injected into the model context.
+GemRelay is a single Rust binary (`rmcp` + `axum` + `tokio` + `syn` + `ignore`) that exposes a stateless Streamable HTTP MCP gateway (`2025-11-25` and `2025-03-26`) usable with **any codebase** (Python, TypeScript/JS, Go, Rust, C++, etc.). On `initialize`, `SERVER_INSTRUCTIONS` is automatically injected into the model context.
 
 ```mermaid
 flowchart TD
     USR["Mode 1: Direct @mention chat in gemini.google.com"] -->|"Read / Patch / Verify / Rollback"| WEB
-    AG["Mode 2: Host Agent (Claude Code / Cursor / Antigravity)"] -->|"gemlatch delegate (0 tokens waiting)"| BUS["Local Task Bus & Loopback Chrome CDP (127.0.0.1:9222)"]
+    AG["Mode 2: Host Agent (Claude Code / Cursor / Antigravity)"] -->|"gemrelay delegate (0 tokens waiting)"| BUS["Local Task Bus & Loopback Chrome CDP (127.0.0.1:9222)"]
     BUS -->|"Prompt + --ui-mode / --web-model gates"| WEB["Gemini Web (English UI / Developer Mode / Native Allow-Deny)"]
     WEB -->|"HTTPS Streamable HTTP POST /mcp/<256-bit-key>"| TUN["HTTPS Tunnel (ngrok / Cloudflare Tunnel)"]
-    TUN -->|"127.0.0.1:3006 (loopback only)"| GW["gemlatch Gateway (SandboxPath / .mcp-trash / WorkspaceLedger)"]
+    TUN -->|"127.0.0.1:3006 (loopback only)"| GW["gemrelay Gateway (SandboxPath / .mcp-trash / WorkspaceLedger)"]
     GW -->|"report_task_done -> <=3 KiB JSON + exit 0-7, 10-15"| AG
 ```
 
-**Safe-by-Default opt-in switches** (default exposes **8 tools** locked to `--root`; disabled tools are hidden and direct calls return JSON-RPC `-32601`; `/health` reports `version`, `tools`, `shell_exec`, `delegate`, `read_image`, `extra_read_roots_count`, `redaction`, `isolation_lease`, `fs_mode`, `unrestricted_fs`; `gemlatch doctor` verifies `/health`, delegate mode, and Chrome CDP readiness):
+**Safe-by-Default opt-in switches** (default exposes **8 tools** locked to `--root`; disabled tools are hidden and direct calls return JSON-RPC `-32601`; `/health` reports `version`, `tools`, `shell_exec`, `delegate`, `read_image`, `extra_read_roots_count`, `redaction`, `isolation_lease`, `fs_mode`, `unrestricted_fs`; `gemrelay doctor` verifies `/health`, delegate mode, and Chrome CDP readiness):
 - `--enable-shell-exec` (`allow_shell_exec = true`): exposes `shell_exec` (unrestricted OS shell, no rollback).
 - `--enable-delegate` (`enable_delegate = true`): exposes local task bus + `get_pending_task` & `report_task_done` (`10` tools; `11` with shell; `12` with both shell and `read_image`).
-- `--enable-read-image` (`allow_read_image = true`): exposes the read-only `read_image` MCP tool (PNG/JPEG/WebP/GIF `ImageContent`). Kept opt-in because Gemini Web Developer Mode's cloud MCP bridge currently strips `ImageContent` blocks from MCP tool responses; use `gemlatch delegate --attach <FILE>` to send local images into Gemini Web's native vision pipeline, or enable `read_image` for MCP clients that render `ImageContent` directly.
+- `--enable-read-image` (`allow_read_image = true`): exposes the read-only `read_image` MCP tool (PNG/JPEG/WebP/GIF `ImageContent`). Kept opt-in because Gemini Web Developer Mode's cloud MCP bridge currently strips `ImageContent` blocks from MCP tool responses; use `gemrelay delegate --attach <FILE>` to send local images into Gemini Web's native vision pipeline, or enable `read_image` for MCP clients that render `ImageContent` directly.
 - `--read-root <DIR|alias=DIR>` (`extra_read_roots` in `allowlist.toml`): repeatable external read-only directory allowlist for `workspace_snapshot`, `code_outline`, `code_search`, `batch_read`, `read_image`, and `delegate --attach` (`@alias/rel/path` display, never writable and never allowed as `shell_exec` / `acceptance_cwd`; startup rejects `/`, drive/UNC roots, `$HOME` unless `--allow-broad-read-root`, and any gateway control path).
 - `--unrestricted-fs` (`allow_unrestricted_fs = true`): allows absolute/cross-directory paths across native tools and `shell_exec` (including cross-directory snapshots/rollback) while keeping `allowlist.toml` and `secret.key` hard-blocked.
-- `--connect-broker` (`connect_broker = true` in `config.toml`, `v0.8.0+`): connects the local gateway outbound over full-duplex WebSocket (`GET /broker/v1/agent-ws`) to a remote `gemlatch broker` Reverse MCP Hub, eliminating per-workstation public tunnels while keeping `/local/*` strictly loopback-only.
+- `--connect-broker` (`connect_broker = true` in `config.toml`, `v0.8.0+`): connects the local gateway outbound over full-duplex WebSocket (`GET /broker/v1/agent-ws`) to a remote `gemrelay broker` Reverse MCP Hub, eliminating per-workstation public tunnels while keeping `/local/*` strictly loopback-only.
 - `--snapshot-retention-hours <HOURS>` (default `72`, `0` disables age-based pruning, `v0.8.0+`): automatically prunes aged snapshots in `.mcp-trash/` while pinning any snapshot referenced by a pending `restore.json` recovery journal.
 - **Dynamic read-only mounts (`v0.8.0+`)**: loopback-only `GET /local/read-roots`, `POST /local/read-roots`, and `DELETE /local/read-roots/{alias}` allow adding/removing temporary read-only mounts at runtime (`409 Conflict` when attempting to remove static CLI/`allowlist.toml` mounts).
-- **Dedicated Chrome profile discovery (`v0.8.1+`)**: `gemlatch chrome profiles [--profile-dir <DIR>] [--format text|json]` and `gemlatch chrome start [--cdp-port 9222] [--profile-dir <DIR>] [--profile <NAME>] [--pick] [--no-prompt]` scan and launch specific profiles inside the dedicated `--user-data-dir`.
+- **Dedicated Chrome profile discovery (`v0.8.1+`)**: `gemrelay chrome profiles [--profile-dir <DIR>] [--format text|json]` and `gemrelay chrome start [--cdp-port 9222] [--profile-dir <DIR>] [--profile <NAME>] [--pick] [--no-prompt]` scan and launch specific profiles inside the dedicated `--user-data-dir`.
 
 > Note: Since `v0.7.0+`, the default safe mode exposes **12 tools** (adding `batch_query`, `job_submit`, `job_status`, `job_list`, and `job_cancel` alongside the core 8 tools below) and up to **16 tools** with all opt-in flags enabled. See [ai-agent-workstation-guide.md](ai-agent-workstation-guide.md) for the complete 16-tool JSON schema reference and [ai-agent-host-guide.md](ai-agent-host-guide.md) for the complete Broker & Reverse MCP Hub reference.
 
@@ -42,7 +42,7 @@ flowchart TD
 | `shell_exec` | `destructiveHint: true` | **Opt-in (`--enable-shell-exec`).** Unrestricted PowerShell (default) or CMD; `subpath`, `60s` default / `300s` max timeout, UTF-8, process-tree kill, head/tail capture, JSON output; logged locally, no OS sandbox/rollback. |
 | `read_image` | `readOnlyHint: true` | **Opt-in (`--enable-read-image`).** Reads PNG/JPEG/WebP/GIF inside `--root` or `extra_read_roots` (`@alias/rel/path`) with TOCTOU-safe bounded streaming (default `2 MiB`, cap `8 MiB`, bypasses `96 KiB` text cap), pure-Rust magic-byte & dimension parsing (rejects SVG/HTML/HEIC/BMP/text), sensitive-filename blocklist, returning `[text metadata, ImageContent]`. Note: Gemini Web currently strips MCP `ImageContent`; use `delegate --attach` for Gemini Web vision. |
 | `get_pending_task` | `readOnlyHint: true` | **Opt-in (`--enable-delegate`).** Fetches active pending delegated task payload & constraints from local task bus (zero approval cards). |
-| `report_task_done` | `idempotentHint: true` | **Opt-in (`--enable-delegate`).** Submits structured summary, changed files, verification, blockers/questions, waking `gemlatch delegate` immediately. |
+| `report_task_done` | `idempotentHint: true` | **Opt-in (`--enable-delegate`).** Submits structured summary, changed files, verification, blockers/questions, waking `gemrelay delegate` immediately. |
 
 ## Configuration & Tool Specs (`allowlist.toml`)
 
@@ -73,20 +73,20 @@ Shipped [`allowlist.toml`](../allowlist.toml) includes only non-mutating presets
 
 ## Compliance & Security Guardrails
 
-GemLatch is **not** a private-API wrapper (`batchexecute`), cookie/token harvester (`SNlM0e` / OAuth), multi-account proxy pool, or DOM-injecting browser extension:
+GemRelay is **not** a private-API wrapper (`batchexecute`), cookie/token harvester (`SNlM0e` / OAuth), multi-account proxy pool, or DOM-injecting browser extension:
 
-| Dimension | GemLatch Design |
+| Dimension | GemRelay Design |
 |---|---|
 | **Protocol Layer** | **Core MCP Gateway**: 100% official Streamable HTTP MCP (`rmcp` + native `readOnlyHint`/`destructiveHint` + Allow/Deny cards). **Optional `delegate` layer**: loopback-only Chrome CDP (`127.0.0.1`/`localhost`) for prompt input/polling — all tool calls still run over official MCP. |
 | **Credentials & Concurrency** | **Zero credential touch** (never reads cookies/tokens/passwords); single personal signed-in Chrome profile; local task bus enforces one active task at a time (`409 Conflict` on overlap). |
-| **Human-in-the-Loop Red Lines** | GemLatch uses the signed-in browser and leaves sign-in, CAPTCHA, and Allow/Deny actions to the user. Sign-in or CAPTCHA blocks and approval timeouts return code `4` (`needs_human`). Model rate limits return code `15` (`rate_limited`). |
+| **Human-in-the-Loop Red Lines** | GemRelay uses the signed-in browser and leaves sign-in, CAPTCHA, and Allow/Deny actions to the user. Sign-in or CAPTCHA blocks and approval timeouts return code `4` (`needs_human`). Model rate limits return code `15` (`rate_limited`). |
 | **Data Path** | Pure local binary, zero third-party relay or telemetry; direct traffic over your own HTTPS tunnel. |
 
 1. **Mode Boundary & ToS Note**: Mode 1 (Local Coding Agent) uses **zero CDP / zero browser automation** and follows [Google's Custom Connected Apps docs](https://support.google.com/gemini/answer/17209137). Mode 2 adds local real-browser input assistance on top of official MCP; platform policies remain governed by Google's Terms of Service — use strictly with your own personal account for normal development.
 2. **Sandbox & Auth**: mandatory `--root` by default (`fs::canonicalize`, parent-traversal & symlink/junction escape rejection; excludes `.git/`, `.mcp-trash/`, `target/`, `node_modules/`); constant-time 43-char URL-safe base64 `256-bit` key check (`/mcp/<key>`, `404` on unknown routes/keys, `16 MiB` `/mcp` body cap returning `413`).
 3. **Local Control Plane Isolation**: refuses non-loopback `--host`; `/health`, `POST /abort`, and `/local/*` verify `ConnectInfo` loopback IP and local `Host`, returning `403` on any `CF-Connecting-IP`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`, `True-Client-IP`, `Via`, `Forwarded`, or `Origin` header. If using a header-stripping reverse proxy, expose only `/mcp/*`.
-4. **Trust Boundary & Control-File Protection**: `read_only = true` in `allowlist.toml` is an operator flag, not an OS container (`cargo check` can run `build.rs` — only point `--root` at trusted repos). Startup rejects `--allowlist` inside `--root` (`scripts/start.ps1` copies it to `$env:TEMP\gemlatch-allowlist.toml` when targeting the repo itself); `allowlist.toml` and `secret.key` stay hard-blocked even under `--unrestricted-fs`.
-5. **Sentinel Hardening**: `delegate` defaults to trusting only `report_task_done` MCP receipts (`GEMLATCH_DONE:` text lines are ignored unless `--allow-text-sentinel` is explicitly passed with matching `task_id` and no `--acceptance` commands configured).
+4. **Trust Boundary & Control-File Protection**: `read_only = true` in `allowlist.toml` is an operator flag, not an OS container (`cargo check` can run `build.rs` — only point `--root` at trusted repos). Startup rejects `--allowlist` inside `--root` (`scripts/start.ps1` copies it to `$env:TEMP\gemrelay-allowlist.toml` when targeting the repo itself); `allowlist.toml` and `secret.key` stay hard-blocked even under `--unrestricted-fs`.
+5. **Sentinel Hardening**: `delegate` defaults to trusting only `report_task_done` MCP receipts (`GEMRELAY_DONE:` text lines are ignored unless `--allow-text-sentinel` is explicitly passed with matching `task_id` and no `--acceptance` commands configured).
 
 ## v0.6.0 tool contracts
 
@@ -110,7 +110,7 @@ An isolated task's `isolation` report object describes delivery and recovery sep
 | `patch_path`, `patch_applicable` | Redacted inspection patch and whether it can be applied as a text patch. `false` means inspection only: binary payload is omitted or text was redacted. Never use this path as recovery evidence when false. |
 | `commit_sha`, `merge_command`, `delivery_tree` | A complete squash delivery commit with base as its sole parent, its cherry-pick command, and the verified result tree. Multiple existing commits and pending modifications are included. |
 
-The delivery commit remains reachable through `refs/gemlatch/deliveries/<task_id>` without rewriting the task branch. Base must be an ancestor of HEAD and HEAD must still name the expected task branch. A merge in that ancestry is represented by the resulting scoped tree; divergent or unexpected branch state is retained and reported, not silently delivered. Apply `merge_command` in a clean receiving checkout with the expected base. For patch-only delivery, use `git apply --binary <delivery_patch_path>` against that base.
+The delivery commit remains reachable through `refs/gemrelay/deliveries/<task_id>` without rewriting the task branch. Base must be an ancestor of HEAD and HEAD must still name the expected task branch. A merge in that ancestry is represented by the resulting scoped tree; divergent or unexpected branch state is retained and reported, not silently delivered. Apply `merge_command` in a clean receiving checkout with the expected base. For patch-only delivery, use `git apply --binary <delivery_patch_path>` against that base.
 
 Raw recovery and delivery patches live under `.runtime/<port>/reports/recovery/<task_id>/`. These files may contain secrets. Unix task directories use 0700 and files 0600; Windows task directories remove inherited access and grant the current user SID access. Do not expose raw contents through MCP, paste them into reports, or upload them as diagnostics. Capture and replay also write ordinary Git objects, so the originating repository and its object database must share the same trusted local access boundary. Original artifacts and delivery refs are retained until explicit cleanup after confirmed recovery or delivery.
 

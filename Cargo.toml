@@ -1,5 +1,5 @@
 [package]
-name = "gemlatch"
+name = "gemrelay"
 version = "0.8.2"
 edition = "2024"
 rust-version = "1.96"

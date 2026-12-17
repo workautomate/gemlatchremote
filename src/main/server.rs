@@ -7,11 +7,11 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use gemlatch::exec::AllowlistExecutor;
-use gemlatch::runtime_state::RuntimeState;
-use gemlatch::sandbox::{ReadRootSpec, strip_verbatim_prefix};
-use gemlatch::task_bus::{CancelTaskRequest, FinalizeTaskRequest, SubmitTaskRequest, TaskBusError};
-use gemlatch::tools::{AgentTools, McpServer, tool_definitions_with_options};
+use gemrelay::exec::AllowlistExecutor;
+use gemrelay::runtime_state::RuntimeState;
+use gemrelay::sandbox::{ReadRootSpec, strip_verbatim_prefix};
+use gemrelay::task_bus::{CancelTaskRequest, FinalizeTaskRequest, SubmitTaskRequest, TaskBusError};
+use gemrelay::tools::{AgentTools, McpServer, tool_definitions_with_options};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -70,7 +70,7 @@ struct MountReadRootRequest {
 
 pub(super) struct WorkspaceManager {
     pub(super) workspace_lock: std::sync::Mutex<
-        std::collections::HashMap<PathBuf, gemlatch::runtime_state::WorkspaceLock>,
+        std::collections::HashMap<PathBuf, gemrelay::runtime_state::WorkspaceLock>,
     >,
     pub(super) current: Arc<std::sync::RwLock<Arc<AgentTools>>>,
     pub(super) switch_lock: tokio::sync::Mutex<()>,
@@ -98,7 +98,7 @@ impl WorkspaceManager {
             .lock()
             .map_err(|_| std::io::Error::other("workspace lock poisoned"))?;
         if let std::collections::hash_map::Entry::Vacant(entry) = locks.entry(root) {
-            let lock = gemlatch::runtime_state::WorkspaceLock::acquire(entry.key())?;
+            let lock = gemrelay::runtime_state::WorkspaceLock::acquire(entry.key())?;
             entry.insert(lock);
         }
         Ok(())
@@ -478,23 +478,23 @@ async fn log_http_request(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    if !gemlatch::logging::enabled(gemlatch::logging::LogLevel::Debug) {
+    if !gemrelay::logging::enabled(gemrelay::logging::LogLevel::Debug) {
         return next.run(request).await;
     }
     let method = request.method().clone();
-    let redacted_path = gemlatch::logging::redact_http_path(request.uri().path());
+    let redacted_path = gemrelay::logging::redact_http_path(request.uri().path());
     let started = std::time::Instant::now();
     let response = next.run(request).await;
     let status = response.status().as_u16();
     let elapsed_ms = started.elapsed().as_millis();
     if status >= 400 {
-        gemlatch::log_warn!(
-            target: "gemlatch::http",
+        gemrelay::log_warn!(
+            target: "gemrelay::http",
             "{method} {redacted_path} -> {status} ({elapsed_ms} ms)"
         );
     } else {
-        gemlatch::log_debug!(
-            target: "gemlatch::http",
+        gemrelay::log_debug!(
+            target: "gemrelay::http",
             "{method} {redacted_path} -> {status} ({elapsed_ms} ms)"
         );
     }
@@ -642,19 +642,19 @@ pub(super) fn app_with_max_mcp_body(
                     "active_task_id": bus.as_ref().and_then(|b| b.active_task_id()),
                     "in_flight_calls": bus.as_ref().map_or(0, |b| b.in_flight_calls()),
                     "write_paused": state.server.is_write_paused(),
-                    "log_level": gemlatch::logging::max_level().as_str().to_ascii_lowercase(),
+                    "log_level": gemrelay::logging::max_level().as_str().to_ascii_lowercase(),
                 }))
             }),
         )
         .route(
             "/local/log-level",
             post(|Json(req): Json<LocalLogLevelRequest>| async move {
-                match gemlatch::logging::LogLevel::parse(&req.level) {
+                match gemrelay::logging::LogLevel::parse(&req.level) {
                     Ok(parsed) => {
-                        gemlatch::logging::set_level(parsed);
+                        gemrelay::logging::set_level(parsed);
                         let lvl = parsed.as_str().to_ascii_lowercase();
-                        gemlatch::log_info!(
-                            target: "gemlatch::server",
+                        gemrelay::log_info!(
+                            target: "gemrelay::server",
                             "runtime log level updated to '{lvl}'"
                         );
                         Ok(Json(json!({ "ok": true, "log_level": lvl })))

@@ -1,11 +1,11 @@
 # GitHub 同类项目调研与稳定性复盘
 
 > 调研日期：2026-12-15  
-> 目标：梳理 GitHub 上基于真实浏览器 / CDP 或 WebAPI 驱动 Gemini Web 的代表性项目与生产故障复盘，提炼可直接用于 `gemlatchremote` 的容错、重试、探活与 Windows/Linux 宿主机运维实践。
+> 目标：梳理 GitHub 上基于真实浏览器 / CDP 或 WebAPI 驱动 Gemini Web 的代表性项目与生产故障复盘，提炼可直接用于 `gemrelay` 的容错、重试、探活与 Windows/Linux 宿主机运维实践。
 
 ## 1. 代表性项目与故障案例对比
 
-| 项目 / Issue | 技术路线 | 核心亮点 | 对 `gemlatchremote` 的启发 |
+| 项目 / Issue | 技术路线 | 核心亮点 | 对 `gemrelay` 的启发 |
 | :--- | :--- | :--- | :--- |
 | [doggy8088/ask-bridge](https://github.com/doggy8088/ask-bridge) | 真实 Chrome + CDP（支持 Gemini / ChatGPT / Claude） | `login` 命令每秒自动轮询登录态；目标模型标签不可用时在发送前中止并列出可用选项；默认超时提升至 300s | Windows 启动脚本增加自动登录态轮询；Broker 侧在发送前严格校验模型选定结果 |
 | [Zahed316/google-gemini-cli](https://github.com/Zahed316/google-gemini-cli) | 真实 Chrome + CDP（Gemini 专用） | 支持 `Xvfb` 虚拟显示与 `--headless=new` 双模式；遇 Google 验证时支持暂停等待人工过审；支持多 Profile 发现与 `--status --json` 自检 | 无桌面 ARM64 Ubuntu 规划优先采用 `Xvfb` 虚拟显示跑有头 Chrome，而非纯 headless |
@@ -22,7 +22,7 @@
 2. **内外层超时错位（禁止等值超时）**  
    外层客户端调用 `acquire_session` 的超时必须严格大于 Broker 内部的 `queue_wait_sec` + 页面初始化 + 首次重试预算，防止出现 OpenClaw #136769 式的边界误杀。
 3. **发送前严格校验模型与模式门控**  
-   `gemlatch` 本地模式在选完 `--ui-mode` / `--web-model` 后会再次 `probe_unblocked_page` 确认生效，而远程 Broker 模式此前遗漏了这一步。补齐发送前回读校验，避免 OmniRoute #16935 式的“选了 Pro 却静默发给默认模型”。
+   `gemrelay` 本地模式在选完 `--ui-mode` / `--web-model` 后会再次 `probe_unblocked_page` 确认生效，而远程 Broker 模式此前遗漏了这一步。补齐发送前回读校验，避免 OmniRoute #16935 式的“选了 Pro 却静默发给默认模型”。
 4. **首动超时 + 停滞检测 + 页面错误横幅识别**  
    针对 Gemini Web 偶尔静默吞消息或生成中途卡死，不能只靠单一总超时（300s–600s）干等。需要在 DOM 探测中捕获可见错误提示横幅，并区分“发送后迟迟未启动（可安全补发一次）”与“已开始生成但长时间无进展（停滞告警/快速中止）”。
 5. **跨网抖动退避重试 + 随机抖动（Full/Equal Jitter）**  
@@ -32,4 +32,4 @@
 
 ## 3. 明确不照搬的方向
 
-- **逆向 Cookie / CycleTLS 无浏览器直连**（如 `gemini-web-mcp` 第一通道、`WebAI-to-API` 的 WebAPI 后端）：虽然省内存，但强依赖 Google 私有接口结构与 `__Secure-1PSIDTS` 刷新逻辑，风控与维护成本高。`gemlatchremote` 坚持真实 Chrome + CDP 路线，并保持零新增 Rust crate 依赖，便于后续与上游 `DicSeek/gemlatch` 持续同步。
+- **逆向 Cookie / CycleTLS 无浏览器直连**（如 `gemini-web-mcp` 第一通道、`WebAI-to-API` 的 WebAPI 后端）：虽然省内存，但强依赖 Google 私有接口结构与 `__Secure-1PSIDTS` 刷新逻辑，风控与维护成本高。`gemrelay` 坚持真实 Chrome + CDP 路线，并保持零新增 Rust crate 依赖，便于后续与上游 `DicSeek/gemlatch` 持续同步。

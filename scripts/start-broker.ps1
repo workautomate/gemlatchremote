@@ -12,12 +12,12 @@ param(
     [string]$SelectorsFile = '',
     [string]$NotifyWebhook = '',
     [string]$NovncUrl = '',
-    [string]$GemlatchBin = '',
+    [string]$GemrelayBin = '',
     [string]$LogLevel = 'info',
     [string]$LogFile = '',
     [int]$LogMaxMB = 10,
     [switch]$AutoStartChrome,
-    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemlatch-chrome-profile'),
+    [string]$ProfileDir = (Join-Path $env:LOCALAPPDATA 'gemrelay-chrome-profile'),
     [string]$ProfileName = ''
 )
 
@@ -34,16 +34,16 @@ if ([string]::IsNullOrWhiteSpace($StateDir)) {
     $StateDir = Join-Path $repoRoot '.runtime\broker'
 }
 
-if ([string]::IsNullOrWhiteSpace($GemlatchBin)) {
-    $cmd = Get-Command gemlatch.exe -ErrorAction SilentlyContinue
+if ([string]::IsNullOrWhiteSpace($GemrelayBin)) {
+    $cmd = Get-Command gemrelay.exe -ErrorAction SilentlyContinue
     if ($null -ne $cmd) {
-        $GemlatchBin = $cmd.Source
-    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'gemlatch.exe') -PathType Leaf) {
-        $GemlatchBin = Join-Path $repoRoot 'gemlatch.exe'
-    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'target\release\gemlatch.exe') -PathType Leaf) {
-        $GemlatchBin = Join-Path $repoRoot 'target\release\gemlatch.exe'
+        $GemrelayBin = $cmd.Source
+    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'gemrelay.exe') -PathType Leaf) {
+        $GemrelayBin = Join-Path $repoRoot 'gemrelay.exe'
+    } elseif (Test-Path -LiteralPath (Join-Path $repoRoot 'target\release\gemrelay.exe') -PathType Leaf) {
+        $GemrelayBin = Join-Path $repoRoot 'target\release\gemrelay.exe'
     } else {
-        throw 'start-broker.ps1: gemlatch.exe not found. Put gemlatch.exe on PATH, in repo root, or pass -GemlatchBin.'
+        throw 'start-broker.ps1: gemrelay.exe not found. Put gemrelay.exe on PATH, in repo root, or pass -GemrelayBin.'
     }
 }
 
@@ -97,6 +97,6 @@ if (-not [string]::IsNullOrWhiteSpace($LogFile)) {
     $brokerArgs += @('--log-file', $LogFile, '--log-max-mb', $LogMaxMB.ToString())
 }
 
-Write-Host ("Starting gemlatch broker on {0} (cdp=127.0.0.1:{1}, token={2})..." -f $BindAddr, $CdpPort, $TokenFile) -ForegroundColor Cyan
-& $GemlatchBin @brokerArgs
+Write-Host ("Starting gemrelay broker on {0} (cdp=127.0.0.1:{1}, token={2})..." -f $BindAddr, $CdpPort, $TokenFile) -ForegroundColor Cyan
+& $GemrelayBin @brokerArgs
 exit $LASTEXITCODE

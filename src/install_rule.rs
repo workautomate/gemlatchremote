@@ -8,8 +8,8 @@ use tempfile::NamedTempFile;
 
 use crate::sandbox::strip_verbatim_prefix;
 
-const CLAUDE_START: &str = "<!-- GEMLATCH_DELEGATION_RULE:START -->";
-const CLAUDE_END: &str = "<!-- GEMLATCH_DELEGATION_RULE:END -->";
+const CLAUDE_START: &str = "<!-- GEMRELAY_DELEGATION_RULE:START -->";
+const CLAUDE_END: &str = "<!-- GEMRELAY_DELEGATION_RULE:END -->";
 const DISPATCH_SCRIPT: &str = if cfg!(windows) {
     "dispatch-delegate.ps1"
 } else {
@@ -56,7 +56,7 @@ pub fn run_install_rule(opts: InstallRuleOptions) -> i32 {
     match install_rule(&opts, &mut io::stdout().lock()) {
         Ok(()) => 0,
         Err(err) => {
-            eprintln!("gemlatch install-rule: {err}");
+            eprintln!("gemrelay install-rule: {err}");
             1
         }
     }
@@ -74,7 +74,7 @@ fn install_rule(opts: &InstallRuleOptions, stdout: &mut impl Write) -> io::Resul
             let (path, found) = find_dispatch_script(exe_dir);
             if !found {
                 eprintln!(
-                    "gemlatch install-rule: warning: dispatch script was not found. Using {}. Pass --dispatch-script <path> to override.",
+                    "gemrelay install-rule: warning: dispatch script was not found. Using {}. Pass --dispatch-script <path> to override.",
                     path.display()
                 );
             }
@@ -91,7 +91,7 @@ fn install_rule(opts: &InstallRuleOptions, stdout: &mut impl Write) -> io::Resul
             .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", target.display())))?;
         writeln!(
             stdout,
-            "Installed GemLatch delegation rule at {}",
+            "Installed GemRelay delegation rule at {}",
             target.display()
         )
     }
@@ -112,7 +112,7 @@ fn resolve_target(opts: &InstallRuleOptions) -> io::Result<PathBuf> {
                 .join(".gemini")
                 .join("config")
                 .join("rules")
-                .join("gemlatch-delegation.md"),
+                .join("gemrelay-delegation.md"),
             RuleAgent::Claude => home_dir()?.join(".claude").join("CLAUDE.md"),
             RuleAgent::Cursor => {
                 return Err(io::Error::other(
@@ -129,12 +129,12 @@ fn resolve_target(opts: &InstallRuleOptions) -> io::Result<PathBuf> {
                 RuleAgent::Antigravity => base
                     .join(".agents")
                     .join("rules")
-                    .join("gemlatch-delegation.md"),
+                    .join("gemrelay-delegation.md"),
                 RuleAgent::Claude => base.join("CLAUDE.md"),
                 RuleAgent::Cursor => base
                     .join(".cursor")
                     .join("rules")
-                    .join("gemlatch-delegation.mdc"),
+                    .join("gemrelay-delegation.mdc"),
             }
         }
     })
@@ -409,9 +409,9 @@ exit $dispatchExit
 (
   task_file=$(mktemp) || exit
   trap 'rm -f -- "$task_file"' EXIT
-  cat >"$task_file" <<'GEMLATCH_TASK' || exit
+  cat >"$task_file" <<'GEMRELAY_TASK' || exit
 {task_text}
-GEMLATCH_TASK
+GEMRELAY_TASK
   {dispatch}
 )
 ```"#
@@ -419,7 +419,7 @@ GEMLATCH_TASK
     };
     let body = match opts.lang {
         RuleLanguage::Zh => format!(
-            r#"# GemLatch 委派规则
+            r#"# GemRelay 委派规则
 
 ## 任务分流
 
@@ -466,7 +466,7 @@ GEMLATCH_TASK
 "#
         ),
         RuleLanguage::En => format!(
-            r#"# GemLatch delegation rule
+            r#"# GemRelay delegation rule
 
 ## Turn threshold
 
@@ -532,7 +532,7 @@ mod tests {
     fn options(agent: RuleAgent, dir: &Path) -> InstallRuleOptions {
         InstallRuleOptions {
             agent,
-            mention: "gemlatch".into(),
+            mention: "gemrelay".into(),
             lang: RuleLanguage::Zh,
             scope: None,
             project_dir: Some(dir.into()),
@@ -552,8 +552,8 @@ mod tests {
         let dir = tempdir().unwrap();
         for agent in [RuleAgent::Antigravity, RuleAgent::Claude, RuleAgent::Cursor] {
             for (lang, heading) in [
-                (RuleLanguage::Zh, "# GemLatch 委派规则"),
-                (RuleLanguage::En, "# GemLatch delegation rule"),
+                (RuleLanguage::Zh, "# GemRelay 委派规则"),
+                (RuleLanguage::En, "# GemRelay delegation rule"),
             ] {
                 let mut opts = options(agent, dir.path());
                 opts.lang = lang;
@@ -677,7 +677,7 @@ mod tests {
                 home.join(".gemini")
                     .join("config")
                     .join("rules")
-                    .join("gemlatch-delegation.md"),
+                    .join("gemrelay-delegation.md"),
             ),
             (RuleAgent::Claude, home.join(".claude").join("CLAUDE.md")),
         ] {
@@ -698,7 +698,7 @@ mod tests {
                 dir.path()
                     .join(".agents")
                     .join("rules")
-                    .join("gemlatch-delegation.md"),
+                    .join("gemrelay-delegation.md"),
             ),
             (RuleAgent::Claude, dir.path().join("CLAUDE.md")),
             (
@@ -706,7 +706,7 @@ mod tests {
                 dir.path()
                     .join(".cursor")
                     .join("rules")
-                    .join("gemlatch-delegation.mdc"),
+                    .join("gemrelay-delegation.mdc"),
             ),
         ] {
             let mut opts = options(agent, dir.path());
@@ -771,7 +771,7 @@ mod tests {
         install_rule(&opts, &mut Vec::new()).unwrap();
         let updated = fs::read_to_string(&path).unwrap();
         assert!(updated.starts_with(&format!(
-            "{prefix}\r\n\r\n{CLAUDE_START}\r\n# GemLatch delegation rule\r\n"
+            "{prefix}\r\n\r\n{CLAUDE_START}\r\n# GemRelay delegation rule\r\n"
         )));
         assert!(updated.ends_with(&format!("{CLAUDE_END}\r\n{suffix}")));
         assert_eq!(updated.matches(CLAUDE_START).count(), 1);

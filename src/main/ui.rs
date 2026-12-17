@@ -7,7 +7,7 @@ pub(super) fn render_console_html() -> &'static str {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>GemLatch Local Console</title>
+<title>GemRelay Local Console</title>
 <style>
   :root { color-scheme: dark light; font-family: system-ui, -apple-system, sans-serif; }
   body { max-width: 840px; margin: 24px auto; padding: 0 16px; line-height: 1.5; }
@@ -22,7 +22,7 @@ pub(super) fn render_console_html() -> &'static str {
 </style>
 </head>
 <body>
-<h1>GemLatch Local Console</h1>
+<h1>GemRelay Local Console</h1>
 <p>Loopback-only status &amp; emergency brake. Remote callers cannot access <code>/ui</code>.</p>
 
 <div class="card">
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn console_html_includes_pause_controls_and_gemini_guide() {
         let html = render_console_html();
-        assert!(html.contains("GemLatch Local Console"));
+        assert!(html.contains("GemRelay Local Console"));
         assert!(html.contains("/local/pause"));
         assert!(html.contains("/local/resume"));
         assert!(html.contains("Gemini Web MCP Connector Guide"));

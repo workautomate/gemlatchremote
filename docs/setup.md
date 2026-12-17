@@ -5,9 +5,9 @@
 **The main Gemini Web prerequisite is an English interface**: set your Google Account language to **English (United States)** and reload Gemini Web before looking for Developer Mode.
 
 - **Rust Toolchain**: Rust `1.96+` (Edition `2024`; required only when building from source — prebuilt releases do not need Rust).
-- **Public HTTPS Tunnel CLI**: [ngrok](https://ngrok.com/) (**recommended** for single-machine setups — includes a free static domain on signup) or [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) in `PATH`. **Multi-machine Reverse MCP Hub option (`v0.8.0+`)**: when using a dedicated Chrome Broker host (`gemlatch broker`), workstations can connect outbound via `--connect-broker` with **zero per-workstation tunnel**; see [remote-broker-guide.md](remote-broker-guide.md).
+- **Public HTTPS Tunnel CLI**: [ngrok](https://ngrok.com/) (**recommended** for single-machine setups — includes a free static domain on signup) or [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) in `PATH`. **Multi-machine Reverse MCP Hub option (`v0.8.0+`)**: when using a dedicated Chrome Broker host (`gemrelay broker`), workstations can connect outbound via `--connect-broker` with **zero per-workstation tunnel**; see [remote-broker-guide.md](remote-broker-guide.md).
 - **Gemini Web Account**: use a personal Google account, enable Gemini Apps Activity / History, and check for Developer Mode (`gemini.google.com/devmode`). See [Google's Custom Connected Apps documentation](https://support.google.com/gemini/answer/17209137).
-- **Subagent Delegation (optional)**: Chrome started with loopback `--remote-debugging-port=9222` and a dedicated `--user-data-dir=<path>` (since Chrome 136, the default profile silently ignores `--remote-debugging-port`; sign in once in that profile). Use `gemlatch chrome profiles` / `gemlatch chrome start --pick` (or `start-chrome.{ps1,sh}`) to scan and interactively select profiles inside the dedicated `--user-data-dir`.
+- **Subagent Delegation (optional)**: Chrome started with loopback `--remote-debugging-port=9222` and a dedicated `--user-data-dir=<path>` (since Chrome 136, the default profile silently ignores `--remote-debugging-port`; sign in once in that profile). Use `gemrelay chrome profiles` / `gemrelay chrome start --pick` (or `start-chrome.{ps1,sh}`) to scan and interactively select profiles inside the dedicated `--user-data-dir`.
 
 (Availability reference: US region and age 18+ may affect access. Check whether Developer Mode is actually available for your account; the language setting alone does not guarantee access.)
 
@@ -15,14 +15,14 @@
 
 ### 1. Prebuilt Releases (Unzip and Run)
 
-Download the matching archive from [GitHub Releases](https://github.com/workautomate/gemlatchremote/releases/latest) (each archive contains a single top-level directory) and verify integrity with `SHA256SUMS.txt`:
+Download the matching archive from [GitHub Releases](https://github.com/workautomate/gemrelay/releases/latest) (each archive contains a single top-level directory) and verify integrity with `SHA256SUMS.txt`:
 
 | Platform | Archive | How to start |
 |---|---|---|
-| Windows (x86_64) | `gemlatch-<version>-windows-x86_64.zip` | Double-click `start.bat` (or run `gemlatch setup` for the visual Broker/Host Setup Studio) |
-| Linux (x86_64, static musl) | `gemlatch-<version>-linux-x86_64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
-| Linux (ARM64, static musl) | `gemlatch-<version>-linux-aarch64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
-| macOS (Apple Silicon) | `gemlatch-<version>-macos-aarch64.tar.gz` | `./gemlatch --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
+| Windows (x86_64) | `gemrelay-<version>-windows-x86_64.zip` | Double-click `start.bat` (or run `gemrelay setup` for the visual Broker/Host Setup Studio) |
+| Linux (x86_64, static musl) | `gemrelay-<version>-linux-x86_64.tar.gz` | `./gemrelay --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
+| Linux (ARM64, static musl) | `gemrelay-<version>-linux-aarch64.tar.gz` | `./gemrelay --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
+| macOS (Apple Silicon) | `gemrelay-<version>-macos-aarch64.tar.gz` | `./gemrelay --root <project> --allowlist ./allowlist.toml --key-file ./secret.key` |
 
 Portable & key-file note: manual CLI (`--key-file ./secret.key`, or omitted to default to `secret.key` next to the binary) **auto-generates** a 256-bit key file on first run (`0600` on Linux/macOS); Windows `start.bat` / `scripts/start.ps1` stores generated runtime files under `.runtime/secret.key`. `scripts/start.ps1` (and `start.bat`) defaults to `-Tunnel auto` (prefers `ngrok` if installed, else falls back to `cloudflared`), and also accepts `-Tunnel ngrok` or `-Tunnel cloudflared`.
 
@@ -33,12 +33,12 @@ Portable & key-file note: manual CLI (`--key-file ./secret.key`, or omitted to d
 ### 2. Build from Source (Optional)
 
 ```powershell
-git clone https://github.com/workautomate/gemlatchremote.git
-cd gemlatchremote
+git clone https://github.com/workautomate/gemrelay.git
+cd gemrelay
 cargo build --release --locked
 ```
 
-Produces `target/release/gemlatch.exe` (Windows) or `target/release/gemlatch` (Linux/macOS).
+Produces `target/release/gemrelay.exe` (Windows) or `target/release/gemrelay` (Linux/macOS).
 
 ### 3. Scripts vs Examples: Which Script Is for What
 
@@ -55,12 +55,12 @@ Runtime artifacts (`.runtime/secret.key`, `.runtime/current-mcp-url.txt`, logs, 
 .\scripts\start.ps1 -Workspace "D:\path\to\your\project" -Tunnel cloudflared     # Force cloudflared Quick Tunnel
 .\scripts\start.ps1 -Workspace "D:\path\to\your\project" -EnableDelegate         # Subagent delegation (10 tools, -Tunnel auto; double-clicking start-delegate.bat also auto-launches debug Chrome 9222)
 .\scripts\start-chrome.ps1                                                       # Launch Chrome 136+ with CDP 9222 and dedicated profile
-.\gemlatch.exe install-rule --agent antigravity --mention <AppName>              # Install host-agent delegation rule (antigravity | claude | cursor)
+.\gemrelay.exe install-rule --agent antigravity --mention <AppName>              # Install host-agent delegation rule (antigravity | claude | cursor)
 .\scripts\start.ps1 -Workspace "D:\path\to\your\project" -TunnelProtocol http2   # Use HTTP/2 for cloudflared if UDP 7844 (QUIC) is blocked
 .\scripts\stop.ps1                                                               # Stop gateway & tunnel (removes current-mcp-url.txt, keeps secret.key)
 .\scripts\rotate-key.ps1                                                         # Rotate 256-bit key (keeps previous tunnel provider/domain)
 .\scripts\verify-public.ps1 -FullSmoke                                           # Read-only public endpoint check (never prints secret.key)
-.\gemlatch.exe doctor --port 3006 --cdp-port 9222                                # One-command health check (add --skip-cdp for Mode 1 only)
+.\gemrelay.exe doctor --port 3006 --cdp-port 9222                                # One-command health check (add --skip-cdp for Mode 1 only)
 ```
 
 On startup, `start.ps1` generates/reuses `.runtime/secret.key`, launches the selected tunnel (`cloudflared` or `ngrok`), verifies a live public `POST /mcp/<key>` `initialize` (`2025-11-25`) handshake, writes the full URL to `.runtime/current-mcp-url.txt`, and copies it to your clipboard. **Treat the full MCP URL as a password.**
@@ -68,14 +68,14 @@ On startup, `start.ps1` generates/reuses `.runtime/secret.key`, launches the sel
 ### 4. Linux / macOS / Manual CLI
 
 ```bash
-./target/release/gemlatch --root /path/to/your/project --allowlist ./allowlist.toml --key-file ./secret.key --host 127.0.0.1 --port 3006 --enable-delegate
-# Optional Reverse MCP Hub mode (zero per-workstation tunnel, connects outbound to a remote gemlatch broker):
-./target/release/gemlatch --root /path/to/your/project --allowlist ./allowlist.toml --enable-delegate --connect-broker
+./target/release/gemrelay --root /path/to/your/project --allowlist ./allowlist.toml --key-file ./secret.key --host 127.0.0.1 --port 3006 --enable-delegate
+# Optional Reverse MCP Hub mode (zero per-workstation tunnel, connects outbound to a remote gemrelay broker):
+./target/release/gemrelay --root /path/to/your/project --allowlist ./allowlist.toml --enable-delegate --connect-broker
 # Optional cross-directory browsing/editing without delegation:
-./target/release/gemlatch --unrestricted-fs --root /path/to/projects --allowlist ./allowlist.toml
+./target/release/gemrelay --unrestricted-fs --root /path/to/projects --allowlist ./allowlist.toml
 ```
 
-Keep `--allowlist` outside `--root` (startup fails closed otherwise). If `./secret.key` does not exist yet, `gemlatch` auto-creates it on first run with `0600` permissions (omit `--key-file` to default to `secret.key` alongside the binary; Windows `scripts/start.ps1` uses `.runtime/secret.key`). In a second terminal, run `ngrok http 127.0.0.1:3006` (recommended) or `cloudflared tunnel --url http://127.0.0.1:3006 --no-autoupdate`, then combine `https://<your-domain>` with the 43-char key in `./secret.key`: `https://<your-domain>/mcp/<43-char-key>`.
+Keep `--allowlist` outside `--root` (startup fails closed otherwise). If `./secret.key` does not exist yet, `gemrelay` auto-creates it on first run with `0600` permissions (omit `--key-file` to default to `secret.key` alongside the binary; Windows `scripts/start.ps1` uses `.runtime/secret.key`). In a second terminal, run `ngrok http 127.0.0.1:3006` (recommended) or `cloudflared tunnel --url http://127.0.0.1:3006 --no-autoupdate`, then combine `https://<your-domain>` with the 43-char key in `./secret.key`: `https://<your-domain>/mcp/<43-char-key>`.
 
 ## Connect in Gemini Web
 
@@ -83,9 +83,9 @@ Keep `--allowlist` outside `--root` (startup fails closed otherwise). If `./secr
 2. **Open Developer Mode**: at [gemini.google.com](https://gemini.google.com), open the top-left sidebar and click `</> Developer Mode` under **Preferences**.
 3. **Create a Custom MCP App**: paste your full `https://.../mcp/<key>` URL and select `Streamable HTTP`.
 4. **Verify the discovered tool count.** Expect **8** (safe mode), **9** (`--enable-shell-exec`), **10** (`--enable-delegate`), or **11** (both). With `--enable-read-image`, each count increases by one, up to **12** tools with all three flags. Run `.\scripts\verify-public.ps1 -FullSmoke` if counts differ.
-5. **Chat with `@<AppName>`**: mention `@<AppName>` **once per new conversation** to activate it (follow-up turns in the same chat do not need `@`; `gemlatch delegate --new-chat --mention <name>` handles activation and `--continue` skips `@`).
+5. **Chat with `@<AppName>`**: mention `@<AppName>` **once per new conversation** to activate it (follow-up turns in the same chat do not need `@`; `gemrelay delegate --new-chat --mention <name>` handles activation and `--continue` skips `@`).
 
-![Demo 1: @gemlatch local coding agent & official Allow/Deny card](images/demo-1-coding-agent.gif)
+![Demo 1: @gemrelay local coding agent & official Allow/Deny card](images/demo-1-coding-agent.gif)
 
 For host-agent subagent wiring (Chrome 136 CDP, `examples/delegation-rule*.md`, `examples/dispatch-delegate.*`, `workspace set`), see [delegate-guide.md](delegate-guide.md).
 

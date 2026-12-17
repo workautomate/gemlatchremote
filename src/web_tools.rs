@@ -1,4 +1,4 @@
-//! Standalone Gemini Web tools (`gemlatch research` & `gemlatch imagine`)
+//! Standalone Gemini Web tools (`gemrelay research` & `gemrelay imagine`)
 //! that operate directly via Local Chrome CDP or Remote Chrome Broker
 //! without requiring a local MCP gateway or public reverse tunnel.
 
@@ -391,7 +391,7 @@ async fn open_web_tool_session(
         Ok(true) => {}
         Ok(false) => {
             eprintln!(
-                "gemlatch: warning: '{}' tool control not found in Gemini UI; continuing with prompt",
+                "gemrelay: warning: '{}' tool control not found in Gemini UI; continuing with prompt",
                 tool.as_str()
             );
         }
@@ -553,12 +553,12 @@ pub async fn run_research(opts: ResearchOptions) -> i32 {
                     plan_confirmed = true;
                     stable_polls = 0;
                     last_len = 0;
-                    eprintln!("gemlatch research: auto-confirmed Research Plan ('Start research')");
+                    eprintln!("gemrelay research: auto-confirmed Research Plan ('Start research')");
                     continue;
                 }
                 Ok(false) => {}
                 Err(err) => {
-                    eprintln!("gemlatch research: warning: confirm check failed: {err}");
+                    eprintln!("gemrelay research: warning: confirm check failed: {err}");
                 }
             }
         }
@@ -685,7 +685,7 @@ pub async fn run_research(opts: ResearchOptions) -> i32 {
         WebToolOutputFormat::Text => {
             if let Some(path) = saved_path {
                 eprintln!(
-                    "gemlatch research: saved {} chars to {path} ({elapsed:.1}s, plan_confirmed={plan_confirmed})",
+                    "gemrelay research: saved {} chars to {path} ({elapsed:.1}s, plan_confirmed={plan_confirmed})",
                     final_report.chars().count()
                 );
             } else {
@@ -852,7 +852,7 @@ fn emit_research_error(format: WebToolOutputFormat, err: &str, elapsed: f64) {
             );
         }
         WebToolOutputFormat::Text => {
-            eprintln!("gemlatch research: {err}");
+            eprintln!("gemrelay research: {err}");
         }
     }
 }
@@ -875,7 +875,7 @@ fn emit_imagine_error(format: WebToolOutputFormat, err: &str, elapsed: f64) {
             );
         }
         WebToolOutputFormat::Text => {
-            eprintln!("gemlatch imagine: {err}");
+            eprintln!("gemrelay imagine: {err}");
         }
     }
 }

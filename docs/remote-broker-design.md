@@ -1,8 +1,8 @@
-# GemLatch 分布式改造方案：专用 Chrome Broker 架构设计（方案二）
+# GemRelay 分布式改造方案：专用 Chrome Broker 架构设计（方案二）
 
 ## 1. 背景与目标
 
-原版 GemLatch（`v0.6.7`）的子代理委派模式（`--enable-delegate`）要求**宿主 AI Coding Agent、本地 MCP 网关、Chrome CDP（`127.0.0.1:9222`）三者运行在同一台电脑**上。核心限制来自四处同机强约束：
+原版 GemRelay（`v0.6.7`）的子代理委派模式（`--enable-delegate`）要求**宿主 AI Coding Agent、本地 MCP 网关、Chrome CDP（`127.0.0.1:9222`）三者运行在同一台电脑**上。核心限制来自四处同机强约束：
 
 1. `src/local_http.rs`：`request_raw` 写死连接 `127.0.0.1`，且 `validate_loopback_host` 拒绝非回环主机。
 2. `src/cdp.rs`：`validate_loopback_ws` 强制要求 `ws://127.0.0.1` 或 `ws://localhost`。
@@ -11,7 +11,7 @@
 
 ### 改造目标
 * **浏览器集中托管**：Chrome 与 CDP 仅运行在一台专用服务器（Chrome Host，如带图形界面/noVNC 的 Linux 或 Windows 主机），CDP 端口 **继续仅监听 `127.0.0.1:9222`，绝不暴露到网络**。
-* **开发机零浏览器依赖**：任意开发机（Windows / macOS / Linux / WSL / 远程开发机）只需运行本地 AI Coding Agent 与精简的 `gemlatch` 网关，通过 `--broker-url` 接入专用 Chrome Broker。
+* **开发机零浏览器依赖**：任意开发机（Windows / macOS / Linux / WSL / 远程开发机）只需运行本地 AI Coding Agent 与精简的 `gemrelay` 网关，通过 `--broker-url` 接入专用 Chrome Broker。
 * **多机安全共享**：由 Chrome Broker 统一管理全局执行槽位（FIFO 互斥队列）、跨机模型限流冷却、远程附件安全中转与人工审批提醒。
 * **单二进制原生 HTTPS/WSS**：自 `v0.7.0` 起 `BrokerClient` 迁移至内置 `reqwest`（`rustls` + HTTP/2 连接池，零外部 `curl`/OpenSSL 依赖）；自 `v0.8.0` 起新增全双工 WebSocket **Reverse MCP Hub**（开发机零公网隧道，详见 [Reverse MCP Hub 架构设计](./reverse-mcp-hub-design.md)）。
 
@@ -23,9 +23,9 @@
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ 开发机 A / B / N（任意 OS，无需安装 Chrome）                                    │
 │  [Claude Code / Cursor / Antigravity]                                        │
-│       │  gemlatch delegate --broker-url <broker-host>:3007 ...               │
+│       │  gemrelay delegate --broker-url <broker-host>:3007 ...               │
 │       ▼                                                                      │
-│  [gemlatch 本地网关 (127.0.0.1:3006)]                                        │
+│  [gemrelay 本地网关 (127.0.0.1:3006)]                                        │
 │    • Local Task Bus（单机任务状态 / 验收命令 / 隔离 git worktree / 快照回滚）   │
 │    • MCP 工具面（8~12 个沙箱工具，不接触远程 Broker 凭证）                      │
 └───────┬──────────────────────────────────────────────────────▲───────────────┘
@@ -34,7 +34,7 @@
         ▼                                                      │
 ┌───────────────────────────────────────┐         ┌────────────┴───────────────┐
 │ 专用 Chrome 服务器（Chrome Host）       │         │ 公网 HTTPS 入口（可选统一） │
-│  [gemlatch broker (<broker-ip>:3007)] │         │  Caddy / Cloudflare Tunnel │
+│  [gemrelay broker (<broker-ip>:3007)] │         │  Caddy / Cloudflare Tunnel │
 │    • 全局 FIFO 槽位锁与排队            │         │  /pc-a/mcp/* → pc-a:3006   │
 │    • 全局模型限流冷却表                │         │  /pc-b/mcp/* → pc-b:3006   │
 │    • 临时附件安全落盘(0600)与即用即删   │         └────────────▲───────────────┘
@@ -48,7 +48,7 @@
 ```
 
 ### 安全边界原则
-1. **代码不出开发机**：Chrome Broker 不接触任何开发机的源代码、Git 仓库或 `.mcp-trash` 快照，只接收最小触发信息（`@mention`、模型门禁、可选附件字节、非敏感触发指令）。同时开发机 `shell_exec` / `exec` 子进程会自动剥离 `GEMLATCH_*TOKEN*`、`*SECRET*`、`*KEY*` 与 `GEMLATCH_BROKER_URL` 环境变量。
+1. **代码不出开发机**：Chrome Broker 不接触任何开发机的源代码、Git 仓库或 `.mcp-trash` 快照，只接收最小触发信息（`@mention`、模型门禁、可选附件字节、非敏感触发指令）。同时开发机 `shell_exec` / `exec` 子进程会自动剥离 `GEMRELAY_*TOKEN*`、`*SECRET*`、`*KEY*` 与 `GEMRELAY_BROKER_URL` 环境变量。
 2. **CDP 不出服务器**：`src/cdp.rs` 的 `validate_loopback_ws` 保持不动，CDP 仍严格锁死在 Chrome 服务器的 `127.0.0.1:9222`。
 3. **HTTPS 反代与防爆破鉴权**：Broker 默认绑定 `127.0.0.1:3007`，由本机 **`cloudflared`** 或 **`Caddy`** 终结 TLS/HTTPS 并放行 `/broker/v1/*`（启用 Reverse MCP Hub 时同时放行 `/mcp/*`）。`/broker/v1/*` 强制校验 `Authorization: Bearer <43-char-256bit-key>`（常量时间比对），并按 `CF-Connecting-IP` / `X-Forwarded-For` / `ConnectInfo` 做 IP 级防爆破封禁（60s 内失败 10 次封禁 5 分钟返回 `429`）；`/mcp/*` 使用独立的 `.runtime/hub-mcp.key` 实现双密钥隔离。开发机客户端使用内置 `reqwest`（`rustls` + HTTP/2 连接池）原生支持 `https://` 与 Cloudflare Access Service Token。
 
@@ -90,7 +90,7 @@
 ### 4.1 全局槽位互斥、防断连泄漏与防死锁（Lease TTL）
 * Broker 内部维护 `tokio::sync::Semaphore(max_concurrency)`（默认 `1`，防止多个任务互相抢占 Chrome 前台焦点）与活跃会话表 `sessions`。
 * `handle_acquire_session` 使用 RAII `TabGuard` 托管新开标签页：即使客户端在 `setup_session_on_tab` 期间断连导致 Future 被 Axum 取消，也会在 `Drop` 时自动异步关闭孤立标签页（仅在成功入表或遇到 `ApprovalCard` 需人工审批时 disarm）。对于全新标签页（`continue_chat=false`），若发送前遭遇瞬时 `cdp_unavailable` / `dom_error` / `send_failed`，Broker 会自动关闭坏标签页并带随机抖动退避后换新标签页重试 1 次；选完 UI 模式与 Web 模型后亦会执行发送前 `probe_unblocked_page` 回读校验防止静默降级。
-* 每个会话携带 `ttl_sec`（默认 `600s`），开发机每次调用 `/probe` 会自动续期。开发机 `BrowserBackend` 与远端 `watchdog` 对瞬时网络错误、超时及 `cloudflared`/`Caddy` 常见网关抖动（HTTP `502/503/504/520..=524`）采用指数退避 + ±30% 随机抖动重试（单次 `probe` 最多 4 次重试，watchdog 主循环额外容忍连续 3 次瞬时探测失败）；同时支持首动超时（`GEMLATCH_FIRST_ACTIVITY_TIMEOUT_SEC`，默认 `45s`）、停滞超时（`GEMLATCH_STALL_TIMEOUT_SEC`，默认 `120s`）与 Gemini Web 可见错误横幅识别。若开发机彻底断网或崩溃，后台 reaper 每 `10s` 扫描过期会话并自动释放槽位、关闭孤立标签页并清理 `notified_blocks` 去重记录。
+* 每个会话携带 `ttl_sec`（默认 `600s`），开发机每次调用 `/probe` 会自动续期。开发机 `BrowserBackend` 与远端 `watchdog` 对瞬时网络错误、超时及 `cloudflared`/`Caddy` 常见网关抖动（HTTP `502/503/504/520..=524`）采用指数退避 + ±30% 随机抖动重试（单次 `probe` 最多 4 次重试，watchdog 主循环额外容忍连续 3 次瞬时探测失败）；同时支持首动超时（`GEMRELAY_FIRST_ACTIVITY_TIMEOUT_SEC`，默认 `45s`）、停滞超时（`GEMRELAY_STALL_TIMEOUT_SEC`，默认 `120s`）与 Gemini Web 可见错误横幅识别。若开发机彻底断网或崩溃，后台 reaper 每 `10s` 扫描过期会话并自动释放槽位、关闭孤立标签页并清理 `notified_blocks` 去重记录。
 
 ### 4.2 跨机 `--attach` 附件中转
 1. 开发机本地先用现有 `resolve_attachments` 按本地 `AttachmentPolicy` 和 `Redactor` 完成安全校验（防穿越、防敏感文件、单文件 ≤ `20 MiB`）。
@@ -145,12 +145,12 @@ mcp.example.com {
 1. `src/lib.rs`：导出 `pub mod broker;`。
 2. `src/main/cli.rs`：
    * `Commands` 新增 `Broker(BrokerArgs)`（`--bind`、`--cdp-port`、`--token-file`、`--state-dir`、`--selectors`、`--max-concurrency`、`--notify-webhook`、`--novnc-url`）。
-   * `DelegateArgs` 与 `DoctorArgs` 新增 `--broker-url`（环境变量 `GEMLATCH_BROKER_URL`）与 `--broker-token` / `--broker-token-file`（环境变量 `GEMLATCH_BROKER_TOKEN`）。
-3. `src/main.rs`：路由 `Commands::Broker` 到 `gemlatch::broker::run_broker_server`，并将 `broker_url`/`broker_token` 注入 `DelegateOptions`。
+   * `DelegateArgs` 与 `DoctorArgs` 新增 `--broker-url`（环境变量 `GEMRELAY_BROKER_URL`）与 `--broker-token` / `--broker-token-file`（环境变量 `GEMRELAY_BROKER_TOKEN`）。
+3. `src/main.rs`：路由 `Commands::Broker` 到 `gemrelay::broker::run_broker_server`，并将 `broker_url`/`broker_token` 注入 `DelegateOptions`。
 4. `src/delegate/mod.rs` & `src/delegate/watchdog.rs`：
    * `DelegateOptions` 增加 `pub broker_url: Option<String>`、`pub broker_token: Option<String>`、`pub client_id: Option<String>`。
    * 当 `opts.broker_url.is_some()` 时，`prepare_delegate` 跳过本地 `list_targets(opts.cdp_port)`，改为调用 `BrokerClient::health()` 与 `BrokerClient::cooldowns()`；`execute_prepared` 使用 `BrowserBackend::Remote(...)` 驱动页面并在结束/出错时确保 `release()`。
-5. `src/delegate/doctor/checks.rs`：`gemlatch doctor --broker-url ...` 检查远端 Broker 健康度与 Chrome CDP 状态。
+5. `src/delegate/doctor/checks.rs`：`gemrelay doctor --broker-url ...` 检查远端 Broker 健康度与 Chrome CDP 状态。
 
 ### Phase 3：本地验证与测试矩阵
 * `cargo check --all-targets` 与 `cargo test`（确保原有所有单元测试 100% 通过）。
@@ -159,4 +159,4 @@ mcp.example.com {
   * 双客户端并发申请槽位的 FIFO 排队与超时返回 409；
   * 附件 Base64 上传落盘 `0600` 及请求结束后自动清理验证；
   * 会话 TTL 过期自动回收槽位验证。
-* 端到端联调：Chrome 服务器运行 `gemlatch broker`，Windows/Linux 开发机运行 `gemlatch` 网关 + `gemlatch delegate --broker-url ...` 跑通 `recon`、`build` 与 `--attach` 任务。
+* 端到端联调：Chrome 服务器运行 `gemrelay broker`，Windows/Linux 开发机运行 `gemrelay` 网关 + `gemrelay delegate --broker-url ...` 跑通 `recon`、`build` 与 `--attach` 任务。

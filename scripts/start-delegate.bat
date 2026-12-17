@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 chcp 65001 >nul
 
-rem GemLatch Windows double-click launcher (Mode 2: --enable-delegate).
+rem GemRelay Windows double-click launcher (Mode 2: --enable-delegate).
 rem Ships in the extraction root of the Windows release and calls scripts\start.ps1.
 
 set "RUNTIME_DIR=%~dp0.runtime"
@@ -16,7 +16,7 @@ if exist "%LAST_FILE%" (
 )
 
 echo ============================================================
-echo   GemLatch - Mode 2 Delegate Launcher (--enable-delegate)
+echo   GemRelay - Mode 2 Delegate Launcher (--enable-delegate)
 echo ============================================================
 echo.
 
@@ -67,7 +67,7 @@ if not exist "%~dp0scripts\start.ps1" (
 )
 
 echo.
-echo 正在以 Mode 2 (--enable-delegate) 启动 GemLatch，工作区:
+echo 正在以 Mode 2 (--enable-delegate) 启动 GemRelay，工作区:
 echo     %WORKSPACE%
 echo.
 echo 启动成功后，完整私密 MCP URL 会写入 .runtime\current-mcp-url.txt 并复制到剪贴板。
@@ -91,7 +91,7 @@ if not "%RC%"=="0" (
     )
     echo.
     echo [提示] 首次从模式一（8 工具）切换到模式二（10 工具）时，请回 Gemini 网页端 Developer Mode 点一次编辑/保存刷新，确认工具数变为 10 个后再派单。
-    echo [提示] 可运行 .\gemlatch.exe doctor 一键核验全链路。
+    echo [提示] 可运行 .\gemrelay.exe doctor 一键核验全链路。
 )
 pause
 endlocal

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use gemlatch::task_bus::TaskBus;
+use gemrelay::task_bus::TaskBus;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
@@ -34,7 +34,7 @@ impl TestServer {
         let key_file = dir.path().join("secret.key");
         let port = free_port();
 
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gemlatch"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gemrelay"));
         cmd.args([
             "--root",
             root.to_str().unwrap(),
@@ -62,7 +62,7 @@ impl TestServer {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
-                panic!("gemlatch exited early with {status}");
+                panic!("gemrelay exited early with {status}");
             }
             if let Ok((200, _)) = http_request(port, "GET", "/health", &[], None) {
                 break;
@@ -432,9 +432,9 @@ fn allowlist_enable_delegate_true_exposes_ten_tools() {
     let src = include_str!("../allowlist.toml")
         .replace("enable_delegate = false", "enable_delegate = true");
     fs::write(&allowlist, src).unwrap();
-    let tools = gemlatch::tools::AgentTools::new(&root, &allowlist).unwrap();
+    let tools = gemrelay::tools::AgentTools::new(&root, &allowlist).unwrap();
     assert!(tools.enable_delegate());
-    let defs = gemlatch::tools::tool_definitions_with_options(gemlatch::tools::ToolOptions {
+    let defs = gemrelay::tools::tool_definitions_with_options(gemrelay::tools::ToolOptions {
         allow_shell_exec: false,
         enable_delegate: tools.enable_delegate(),
         allow_read_image: false,

@@ -1,5 +1,5 @@
 //! Native Rust pooled HTTP/HTTPS client (`reqwest` + `rustls` + HTTP/2 + Keep-Alive)
-//! for talking to a remote `gemlatch broker` (e.g. behind Cloudflare Tunnel / Access,
+//! for talking to a remote `gemrelay broker` (e.g. behind Cloudflare Tunnel / Access,
 //! or over a private Tailscale / WireGuard / LAN link) with Bearer token auth.
 //!
 //! Deliberately separate from `crate::local_http` so the loopback-only invariant
@@ -28,7 +28,7 @@ static SHARED_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .tcp_keepalive(Duration::from_secs(30))
         .tcp_nodelay(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("gemlatch/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("gemrelay/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("reqwest rustls HTTP client must initialize")
 });
@@ -52,11 +52,11 @@ pub fn set_default_cf_access(client_id: Option<&str>, client_secret: Option<&str
 }
 
 fn current_default_cf_access() -> (Option<String>, Option<String>) {
-    let env_id = std::env::var("GEMLATCH_CF_ACCESS_CLIENT_ID")
+    let env_id = std::env::var("GEMRELAY_CF_ACCESS_CLIENT_ID")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let env_secret = std::env::var("GEMLATCH_CF_ACCESS_CLIENT_SECRET")
+    let env_secret = std::env::var("GEMRELAY_CF_ACCESS_CLIENT_SECRET")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
@@ -415,7 +415,7 @@ impl BrokerClient {
         let transport = if self.use_tls { "https" } else { "http" };
         let started = std::time::Instant::now();
         crate::log_debug!(
-            target: "gemlatch::broker::client",
+            target: "gemrelay::broker::client",
             "-> {method} {transport}://{}:{}{full_path} (timeout={}ms)",
             self.host,
             self.port,
@@ -428,7 +428,7 @@ impl BrokerClient {
             Ok(res) => res,
             Err(err) => {
                 crate::log_warn!(
-                    target: "gemlatch::broker::client",
+                    target: "gemrelay::broker::client",
                     "<- {method} {transport}://{}:{}{full_path} failed after {}ms: {err}",
                     self.host,
                     self.port,
@@ -438,7 +438,7 @@ impl BrokerClient {
             }
         };
         crate::log_debug!(
-            target: "gemlatch::broker::client",
+            target: "gemrelay::broker::client",
             "<- {method} {transport}://{}:{}{full_path} status={status} bytes={} ({}ms)",
             self.host,
             self.port,
@@ -628,14 +628,14 @@ pub async fn resolve_reachable_broker_url(
         Ok(client) => match client.health(probe_timeout).await {
             Ok(_) => {
                 crate::log_debug!(
-                    target: "gemlatch::broker::client",
+                    target: "gemrelay::broker::client",
                     "primary broker {primary_url} is reachable"
                 );
                 Some(primary_url)
             }
             Err(err) => {
                 crate::log_warn!(
-                    target: "gemlatch::broker::client",
+                    target: "gemrelay::broker::client",
                     "primary broker {primary_url} unreachable ({err}); falling back to {fallback_url}"
                 );
                 Some(fallback_url)
@@ -643,7 +643,7 @@ pub async fn resolve_reachable_broker_url(
         },
         Err(err) => {
             crate::log_warn!(
-                target: "gemlatch::broker::client",
+                target: "gemrelay::broker::client",
                 "primary broker {primary_url} invalid ({err}); falling back to {fallback_url}"
             );
             Some(fallback_url)

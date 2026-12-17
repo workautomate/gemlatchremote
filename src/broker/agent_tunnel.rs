@@ -1,7 +1,7 @@
-//! Workstation-side outbound Reverse MCP WebSocket client (`gemlatch --connect-broker`).
+//! Workstation-side outbound Reverse MCP WebSocket client (`gemrelay --connect-broker`).
 //!
 //! Establishes a persistent full-duplex `ws://` / `wss://` (rustls) connection to
-//! `gemlatch broker` (`GET /broker/v1/agent-ws`) and forwards tunneled MCP HTTP requests
+//! `gemrelay broker` (`GET /broker/v1/agent-ws`) and forwards tunneled MCP HTTP requests
 //! strictly to the local loopback gateway (`http://127.0.0.1:<local_port>/mcp/<local_mcp_key>`),
 //! streaming response chunks back over raw Binary WebSocket frames with zero Base64 overhead.
 //!
@@ -40,7 +40,7 @@ static LOCAL_MCP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .tcp_keepalive(Duration::from_secs(30))
         .tcp_nodelay(true)
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("gemlatch/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("gemrelay/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("reqwest local MCP client must initialize")
 });
@@ -109,7 +109,7 @@ pub async fn run_agent_tunnel(config: AgentTunnelConfig, shutdown: CancellationT
             Ok(c) => c,
             Err(err) => {
                 crate::log_error!(
-                    target: "gemlatch::agent_tunnel",
+                    target: "gemrelay::agent_tunnel",
                     "invalid broker URL '{effective_url}': {err}"
                 );
                 let delay = retry_backoff_with_jitter(attempt, 1_000, 30_000);
@@ -136,7 +136,7 @@ pub async fn run_agent_tunnel(config: AgentTunnelConfig, shutdown: CancellationT
                     break;
                 }
                 crate::log_warn!(
-                    target: "gemlatch::agent_tunnel",
+                    target: "gemrelay::agent_tunnel",
                     "broker WebSocket tunnel closed; reconnecting"
                 );
             }
@@ -145,7 +145,7 @@ pub async fn run_agent_tunnel(config: AgentTunnelConfig, shutdown: CancellationT
                     break;
                 }
                 crate::log_warn!(
-                    target: "gemlatch::agent_tunnel",
+                    target: "gemrelay::agent_tunnel",
                     "broker WebSocket tunnel error: {err}; reconnecting"
                 );
             }
@@ -284,7 +284,7 @@ async fn run_single_ws_session(
                     Ok(f) => f,
                     Err(err) => {
                         crate::log_warn!(
-                            target: "gemlatch::agent_tunnel",
+                            target: "gemrelay::agent_tunnel",
                             "ignoring malformed control frame: {err}"
                         );
                         continue;
@@ -299,7 +299,7 @@ async fn run_single_ws_session(
                     } => {
                         *reset_backoff = true;
                         crate::log_info!(
-                            target: "gemlatch::agent_tunnel",
+                            target: "gemrelay::agent_tunnel",
                             "connected to broker WebSocket as '{client_id}' (tunnel={connection_id}, max_inflight={server_cap})"
                         );
                     }
@@ -349,7 +349,7 @@ async fn run_single_ws_session(
                     Ok(parsed) => parsed,
                     Err(err) => {
                         crate::log_warn!(
-                            target: "gemlatch::agent_tunnel",
+                            target: "gemrelay::agent_tunnel",
                             "ignoring malformed binary chunk: {err}"
                         );
                         continue;

@@ -1,21 +1,21 @@
 ---
 trigger: always_on
-description: "Quota-first orchestration rule: reserve the host agent for planning, task specs, and lightweight acceptance while delegating heavy reading, multi-file edits, and build/test loops to Gemini Web via GemLatch."
+description: "Quota-first orchestration rule: reserve the host agent for planning, task specs, and lightweight acceptance while delegating heavy reading, multi-file edits, and build/test loops to Gemini Web via GemRelay."
 ---
-# GemLatch 省额 5 法则 Delegation Rule 模板
+# GemRelay 省额 5 法则 Delegation Rule 模板
 
-> **一键安装（推荐）**：在 GemLatch 解压或仓库根目录执行：
+> **一键安装（推荐）**：在 GemRelay 解压或仓库根目录执行：
 > ```bash
-> gemlatch install-rule --agent antigravity --mention <YourAppName>
+> gemrelay install-rule --agent antigravity --mention <YourAppName>
 > ```
-> 同样支持 `--agent claude` 与 `--agent cursor`，会自动写入对应规则位置并填入 `<GEMLATCH_DIR>` 绝对路径与 App 名称。
+> 同样支持 `--agent claude` 与 `--agent cursor`，会自动写入对应规则位置并填入 `<GEMRELAY_DIR>` 绝对路径与 App 名称。
 >
 > **手动安装**：
-> - **Antigravity**：复制到 `~/.gemini/config/rules/gemlatch-delegation.md` 时**必须保留顶部 YAML frontmatter**（缺省会被静默忽略）；或者直接放入免 frontmatter 的 `~/.gemini/config/GEMINI.md`。
+> - **Antigravity**：复制到 `~/.gemini/config/rules/gemrelay-delegation.md` 时**必须保留顶部 YAML frontmatter**（缺省会被静默忽略）；或者直接放入免 frontmatter 的 `~/.gemini/config/GEMINI.md`。
 > - **Claude Code**：粘贴到 `~/.claude/CLAUDE.md` 或项目 `CLAUDE.md` 时去掉顶部 YAML frontmatter。
-> - **Cursor**：保存为 `.cursor/rules/gemlatch-delegation.mdc` 并按 Cursor 格式调整 frontmatter（如 `alwaysApply: true`）。
+> - **Cursor**：保存为 `.cursor/rules/gemrelay-delegation.mdc` 并按 Cursor 格式调整 frontmatter（如 `alwaysApply: true`）。
 >
-> **跨项目全局规则必改**：下方命令中的 `<GEMLATCH_DIR>` 用作全局规则时**必须替换为 GemLatch 解压或仓库的实际绝对路径**，否则切到其他项目会找不到脚本。按需微调 `-Mention` / `--mention` 名称及 `-UiMode` / `-WebModel` 门禁参数。
+> **跨项目全局规则必改**：下方命令中的 `<GEMRELAY_DIR>` 用作全局规则时**必须替换为 GemRelay 解压或仓库的实际绝对路径**，否则切到其他项目会找不到脚本。按需微调 `-Mention` / `--mention` 名称及 `-UiMode` / `-WebModel` 门禁参数。
 
 ## 1. 回合阈值（何时自己做 vs 坚决外包）
 
@@ -36,34 +36,34 @@ description: "Quota-first orchestration rule: reserve the host agent for plannin
 
 ```powershell
 # Windows (PowerShell)：一条命令内先写任务书，再调用绝对路径派单脚本
-$taskFile = Join-Path (Get-Location).Path '.gemlatch\task.md'
+$taskFile = Join-Path (Get-Location).Path '.gemrelay\task.md'
 New-Item -ItemType Directory -Path (Split-Path $taskFile) -Force | Out-Null
 [IO.File]::WriteAllText($taskFile, @'
 # 任务目标
 ...
 '@, [Text.UTF8Encoding]::new($false))
-& "<GEMLATCH_DIR>\examples\dispatch-delegate.ps1" -TaskFile $taskFile -TargetDir (Get-Location).Path -Mode new -Template recon -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
+& "<GEMRELAY_DIR>\examples\dispatch-delegate.ps1" -TaskFile $taskFile -TargetDir (Get-Location).Path -Mode new -Template recon -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
 
 # 施工 + 验收门 + 交叉审查 + 候选模型回退（-WebModel 按实际可用模型调整，或留空不强制）
-& "<GEMLATCH_DIR>\examples\dispatch-delegate.ps1" -TaskFile .gemlatch\build.md -TargetDir (Get-Location).Path -Mode new -Template build -Acceptance "preset:cargo_check","cargo test --locked" -CrossReview -FailOnReviewBlocker -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
+& "<GEMRELAY_DIR>\examples\dispatch-delegate.ps1" -TaskFile .gemrelay\build.md -TargetDir (Get-Location).Path -Mode new -Template build -Acceptance "preset:cargo_check","cargo test --locked" -CrossReview -FailOnReviewBlocker -Mention <YourAppName> -AutoSwitchWorkspace -UiMode task -WebModel "Pro,Thinking"
 
 # 批量独立子任务队列（全部完成后只唤醒一次）
-& "<GEMLATCH_DIR>\examples\dispatch-delegate.ps1" -BatchFile .gemlatch\batch.json -StopOnError -Mention <YourAppName> -WebModel "Pro,Thinking"
+& "<GEMRELAY_DIR>\examples\dispatch-delegate.ps1" -BatchFile .gemrelay\batch.json -StopOnError -Mention <YourAppName> -WebModel "Pro,Thinking"
 ```
 
 ```bash
 # macOS / Linux (Bash)：一条命令内 heredoc 写任务书 + 派单
-mkdir -p .gemlatch
-cat <<'EOF' > .gemlatch/task.md
+mkdir -p .gemrelay
+cat <<'EOF' > .gemrelay/task.md
 # 任务目标
 ...
 EOF
-"<GEMLATCH_DIR>/examples/dispatch-delegate.sh" --task-file .gemlatch/task.md --target-dir "$(pwd)" --mode new --template build --acceptance "preset:cargo_check" --cross-review --fail-on-review-blocker --mention <YourAppName> --auto-switch-workspace --ui-mode task --web-model "Pro,Thinking"
+"<GEMRELAY_DIR>/examples/dispatch-delegate.sh" --task-file .gemrelay/task.md --target-dir "$(pwd)" --mode new --template build --acceptance "preset:cargo_check" --cross-review --fail-on-review-blocker --mention <YourAppName> --auto-switch-workspace --ui-mode task --web-model "Pro,Thinking"
 ```
 
 - 返工时将 `-Mode` / `--mode` 改为 `continue` 复用当前会话（自动跳过 `@` 唤醒）。
 - 跨项目派单：已内置 `-AutoSwitchWorkspace` / `--auto-switch-workspace`（透传 `--workspace` 在无活跃任务时热切网关工作区），或以显式 `--unrestricted-fs` 启动网关；禁止私自绕过安全边界。
-- 用 `-Isolate` / `--isolate` 在独立 worktree 中执行任务。用 `-Detach` / `--detach` 后台派单时，通过 `gemlatch wait <task_id>` 等待结果。
+- 用 `-Isolate` / `--isolate` 在独立 worktree 中执行任务。用 `-Detach` / `--detach` 后台派单时，通过 `gemrelay wait <task_id>` 等待结果。
 
 ## 4. 分层轻量验收与 2 轮熔断
 

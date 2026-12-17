@@ -1,8 +1,8 @@
 use std::fs;
 
-use gemlatch::snapshot::SnapshotManager;
-use gemlatch::state::WorkspaceLedger;
-use gemlatch::tools::{
+use gemrelay::snapshot::SnapshotManager;
+use gemrelay::state::WorkspaceLedger;
+use gemrelay::tools::{
     AgentTools, PatchEdit, RollbackLastArgs, SafePatchArgs, ScopedExecArgs, ShellExecArgs,
 };
 use tokio_util::sync::CancellationToken;

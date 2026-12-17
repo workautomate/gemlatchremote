@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gemlatch::exec::{AllowlistExecutor, ExecStatus};
-use gemlatch::state::{CheckStatus, WorkspaceLedger};
-use gemlatch::tools::*;
+use gemrelay::exec::{AllowlistExecutor, ExecStatus};
+use gemrelay::state::{CheckStatus, WorkspaceLedger};
+use gemrelay::tools::*;
 use tempfile::{TempDir, tempdir};
 use tokio_util::sync::CancellationToken;
 
@@ -922,7 +922,7 @@ fn binary_startup_fails_closed_for_missing_malformed_or_in_root_allowlist() {
     let temp = tempdir().unwrap();
     let root = temp.path().join("root");
     fs::create_dir(&root).unwrap();
-    let binary = env!("CARGO_BIN_EXE_gemlatch");
+    let binary = env!("CARGO_BIN_EXE_gemrelay");
     let run = |allowlist: &Path| {
         Command::new(binary)
             .arg("--root")

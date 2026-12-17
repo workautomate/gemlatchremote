@@ -163,7 +163,7 @@ pub struct BrokerFileConfig {
     pub log_max_mb: Option<u64>,
 }
 
-/// Load a declarative `broker.toml` configuration file for `gemlatch broker`.
+/// Load a declarative `broker.toml` configuration file for `gemrelay broker`.
 pub fn load_broker_file_config(path: &Path) -> Result<BrokerFileConfig, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;

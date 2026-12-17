@@ -8,7 +8,7 @@ use tempfile::tempdir;
 
 #[tokio::test]
 async fn explicit_empty_root_reaches_exit_one_validation() {
-    let cli = Cli::try_parse_from(["gemlatch", "--root", ""]).unwrap();
+    let cli = Cli::try_parse_from(["gemrelay", "--root", ""]).unwrap();
     assert!(cli.root.as_ref().unwrap().as_os_str().is_empty());
     assert!(run(cli).await.is_err());
 }
@@ -85,7 +85,7 @@ fn local_ops_reject_even_empty_forwarding_headers_and_public_host() {
 #[test]
 fn version_flag_outputs_package_version() {
     for flag in ["--version", "-V"] {
-        let err = Cli::try_parse_from(["gemlatch", flag]).err().unwrap();
+        let err = Cli::try_parse_from(["gemrelay", flag]).err().unwrap();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
         let text = err.to_string();
         assert!(
@@ -98,7 +98,7 @@ fn version_flag_outputs_package_version() {
 #[test]
 fn task_reasoning_selects_task_mode_models_and_conflicts_with_web_model() {
     let cli = Cli::try_parse_from([
-        "gemlatch",
+        "gemrelay",
         "delegate",
         "--prompt",
         "task",
@@ -110,15 +110,15 @@ fn task_reasoning_selects_task_mode_models_and_conflicts_with_web_model() {
         panic!("expected delegate command");
     };
     let reasoning = args.task_reasoning.unwrap();
-    assert_eq!(reasoning, gemlatch::delegate::TaskReasoning::Deep);
+    assert_eq!(reasoning, gemrelay::delegate::TaskReasoning::Deep);
     assert_eq!(reasoning.web_model(), "Neon");
     assert_eq!(
-        gemlatch::delegate::TaskReasoning::Everyday.web_model(),
+        gemrelay::delegate::TaskReasoning::Everyday.web_model(),
         "Hydrogen"
     );
 
     let conflict = Cli::try_parse_from([
-        "gemlatch",
+        "gemrelay",
         "delegate",
         "--prompt",
         "task",
@@ -172,7 +172,7 @@ async fn http_auth_body_limit_and_local_isolation_enforce_policies() {
         cli_read_roots: Vec::new(),
         dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
         allow_broad_read_root: false,
-        snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
+        snapshot_retention_hours: gemrelay::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
         no_redact: false,
         redaction_key: None,
         runtime: None,
@@ -297,7 +297,7 @@ async fn http_auth_body_limit_and_local_isolation_enforce_policies() {
 #[test]
 fn cli_parses_read_image_and_repeatable_read_roots() {
     let cli = Cli::try_parse_from([
-        "gemlatch",
+        "gemrelay",
         "--root",
         ".",
         "--enable-read-image",
@@ -313,14 +313,14 @@ fn cli_parses_read_image_and_repeatable_read_roots() {
     assert_eq!(cli.read_roots, vec![r"D:\Shots", r"refs=E:\Refs\UI"]);
     assert_eq!(
         parse_read_root_arg(&cli.read_roots[0]).unwrap(),
-        gemlatch::sandbox::ReadRootSpec {
+        gemrelay::sandbox::ReadRootSpec {
             alias: None,
             path: PathBuf::from(r"D:\Shots"),
         }
     );
     assert_eq!(
         parse_read_root_arg(&cli.read_roots[1]).unwrap(),
-        gemlatch::sandbox::ReadRootSpec {
+        gemrelay::sandbox::ReadRootSpec {
             alias: Some("refs".into()),
             path: PathBuf::from(r"E:\Refs\UI"),
         }
@@ -340,7 +340,7 @@ async fn workspace_hot_switch_preserves_cli_read_roots_and_read_image_flags() {
     fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
     let key_file = dir.path().join("secret.key");
     let protected = vec![allowlist.clone(), key_file.clone()];
-    let cli_read_roots = vec![gemlatch::sandbox::ReadRootSpec {
+    let cli_read_roots = vec![gemrelay::sandbox::ReadRootSpec {
         alias: Some("shots".into()),
         path: shots,
     }];
@@ -373,7 +373,7 @@ async fn workspace_hot_switch_preserves_cli_read_roots_and_read_image_flags() {
         cli_read_roots,
         dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
         allow_broad_read_root: false,
-        snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
+        snapshot_retention_hours: gemrelay::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
         no_redact: false,
         redaction_key: None,
         runtime: None,
@@ -399,7 +399,7 @@ async fn dynamic_read_roots_mount_and_unmount_work_and_reject_invalid_paths() {
     fs::write(&allowlist, include_str!("../../allowlist.toml")).unwrap();
     fs::write(&key_file, "dummy\n").unwrap();
     let protected = vec![allowlist.clone(), key_file.clone()];
-    let cli_read_roots = vec![gemlatch::sandbox::ReadRootSpec {
+    let cli_read_roots = vec![gemrelay::sandbox::ReadRootSpec {
         alias: Some("shots".to_owned()),
         path: static_dir,
     }];
@@ -428,7 +428,7 @@ async fn dynamic_read_roots_mount_and_unmount_work_and_reject_invalid_paths() {
         cli_read_roots,
         dynamic_read_roots: std::sync::Mutex::new(Vec::new()),
         allow_broad_read_root: false,
-        snapshot_retention_hours: gemlatch::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
+        snapshot_retention_hours: gemrelay::snapshot::DEFAULT_SNAPSHOT_RETENTION_HOURS,
         no_redact: false,
         redaction_key: None,
         runtime: None,

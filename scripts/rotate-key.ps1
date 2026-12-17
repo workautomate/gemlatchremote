@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $lastWorkspaceFile = Join-Path $repoRoot '.runtime\last-workspace.txt'
 $stateFile = Join-Path $repoRoot '.runtime\processes.json'
-$mutex = New-Object System.Threading.Mutex($false, 'Local\GemLatchGateway')
+$mutex = New-Object System.Threading.Mutex($false, 'Local\GemRelayGateway')
 $locked = $false
 
 try {

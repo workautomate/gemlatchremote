@@ -48,12 +48,12 @@ pub(super) fn parse_ready_timeout_secs(raw: Option<&str>) -> u64 {
 
 fn resolve_ready_timeout() -> Duration {
     Duration::from_secs(parse_ready_timeout_secs(
-        std::env::var("GEMLATCH_READY_TIMEOUT_SEC").ok().as_deref(),
+        std::env::var("GEMRELAY_READY_TIMEOUT_SEC").ok().as_deref(),
     ))
 }
 
 fn resolve_first_activity_timeout() -> Duration {
-    let secs = std::env::var("GEMLATCH_FIRST_ACTIVITY_TIMEOUT_SEC")
+    let secs = std::env::var("GEMRELAY_FIRST_ACTIVITY_TIMEOUT_SEC")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_FIRST_ACTIVITY_TIMEOUT_SEC)
@@ -62,7 +62,7 @@ fn resolve_first_activity_timeout() -> Duration {
 }
 
 fn resolve_stall_timeout() -> Duration {
-    let secs = std::env::var("GEMLATCH_STALL_TIMEOUT_SEC")
+    let secs = std::env::var("GEMRELAY_STALL_TIMEOUT_SEC")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_STALL_TIMEOUT_SEC)
@@ -227,7 +227,7 @@ impl DelegatePage<'_> {
         let approval_card = matches!(block, HumanBlock::ApprovalCard);
         if approval_card {
             eprintln!(
-                "\x07[GemLatch] Action required: Gemini Web is showing an Allow/Deny approval card. Switch to the debug Chrome window to approve or deny."
+                "\x07[GemRelay] Action required: Gemini Web is showing an Allow/Deny approval card. Switch to the debug Chrome window to approve or deny."
             );
             notify_approval_required();
         }
@@ -469,7 +469,7 @@ pub(super) async fn prepare_delegate(
         let token = opts.broker_token.as_deref().ok_or_else(|| {
             DelegateError::new(
                 DelegateErrorKind::LocalError,
-                "missing --broker-token (or GEMLATCH_BROKER_TOKEN / --broker-token-file)",
+                "missing --broker-token (or GEMRELAY_BROKER_TOKEN / --broker-token-file)",
             )
         })?;
         let client = crate::broker::BrokerClient::new(broker_url, token)
@@ -739,15 +739,15 @@ fn build_trigger_prompt(
 ) -> String {
     let mut trigger = if opts.template.is_some_and(TaskTemplate::is_read_only) {
         format!(
-            "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification. Use only read-only tools and wrap the result in your final assistant message with the nonce delimiters from the task instructions."
+            "Please call gemrelay tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification. Use only read-only tools and wrap the result in your final assistant message with the nonce delimiters from the task instructions."
         )
     } else if opts.allow_text_sentinel {
         format!(
-            "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished. If report_task_done is unavailable, end your final message with a single line: GEMLATCH_DONE: {{\"task_id\":\"{task_id}\",\"status\":\"completed\",\"summary\":\"...\"}}"
+            "Please call gemrelay tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemrelay tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished. If report_task_done is unavailable, end your final message with a single line: GEMRELAY_DONE: {{\"task_id\":\"{task_id}\",\"status\":\"completed\",\"summary\":\"...\"}}"
         )
     } else {
         format!(
-            "Please call gemlatch tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemlatch tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished."
+            "Please call gemrelay tool `get_pending_task` with task_id=\"{task_id}\" to read the full specification, complete the task using gemrelay tools (batch edits into minimal safe_patch calls with verification), and call `report_task_done` with task_id=\"{task_id}\" when finished."
         )
     };
     if attachment_count > 0 {
@@ -1050,7 +1050,7 @@ async fn execute_prepared_remote(
                 if err.kind == DelegateErrorKind::CdpUnavailable && consecutive_probe_failures < 3 {
                     consecutive_probe_failures += 1;
                     eprintln!(
-                        "gemlatch delegate WARNING: transient remote probe failure ({consecutive_probe_failures}/3): {}; backing off before retry",
+                        "gemrelay delegate WARNING: transient remote probe failure ({consecutive_probe_failures}/3): {}; backing off before retry",
                         err.message
                     );
                     tokio::time::sleep(crate::broker::retry_backoff_with_jitter(
@@ -1167,7 +1167,7 @@ async fn execute_prepared_remote(
                 || last_progress_at.elapsed() >= first_activity_timeout)
         {
             eprintln!(
-                "gemlatch delegate WARNING: no Gemini Web activity after {}s (transient_error={:?}); retrying trigger once",
+                "gemrelay delegate WARNING: no Gemini Web activity after {}s (transient_error={:?}); retrying trigger once",
                 last_progress_at.elapsed().as_secs(),
                 probed.probe.transient_error
             );
@@ -1183,7 +1183,7 @@ async fn execute_prepared_remote(
         {
             if !stall_warned {
                 eprintln!(
-                    "gemlatch delegate WARNING: Gemini Web output unchanged for {}s (transient_error={:?})",
+                    "gemrelay delegate WARNING: Gemini Web output unchanged for {}s (transient_error={:?})",
                     last_progress_at.elapsed().as_secs(),
                     probed.probe.transient_error
                 );
@@ -1660,7 +1660,7 @@ fn notify_approval_required() {
         use std::process::{Command, Stdio};
 
         if cfg!(test)
-            || desktop_notify_disabled(std::env::var("GEMLATCH_NO_NOTIFY").ok().as_deref())
+            || desktop_notify_disabled(std::env::var("GEMRELAY_NO_NOTIFY").ok().as_deref())
         {
             return;
         }
@@ -1677,7 +1677,7 @@ try {
     $icon = New-Object System.Windows.Forms.NotifyIcon
     try {
         $icon.Icon = [System.Drawing.SystemIcons]::Information
-        $icon.BalloonTipTitle = 'GemLatch - Approval Required'
+        $icon.BalloonTipTitle = 'GemRelay - Approval Required'
         $icon.BalloonTipText = 'Gemini Web is waiting for your Allow / Deny decision in Chrome.'
         $icon.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
         $icon.Visible = $true
@@ -1705,7 +1705,7 @@ try {
             let mut command = Command::new("osascript");
             command.args([
                 "-e",
-                r#"display notification "Gemini Web is waiting for your Allow / Deny decision in Chrome." with title "GemLatch - Approval Required""#,
+                r#"display notification "Gemini Web is waiting for your Allow / Deny decision in Chrome." with title "GemRelay - Approval Required""#,
             ]);
             command
         };
@@ -1714,7 +1714,7 @@ try {
         let mut command = {
             let mut command = Command::new("notify-send");
             command.args([
-                "GemLatch - Approval Required",
+                "GemRelay - Approval Required",
                 "Gemini Web is waiting for your Allow / Deny decision in Chrome.",
             ]);
             command

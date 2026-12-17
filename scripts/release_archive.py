@@ -39,18 +39,18 @@ def main():
     binary_version = subprocess.check_output(
         [str(args.binary.resolve()), "--version"], text=True, encoding="utf-8", errors="replace"
     ).strip()
-    if binary_version != f"gemlatch {version}":
+    if binary_version != f"gemrelay {version}":
         raise SystemExit(f"Binary version {binary_version!r} does not match Cargo version {version}")
     source_sha, source_dirty = source_state()
     args.output.mkdir(parents=True, exist_ok=True)
     output = args.output.resolve()
-    name = f"gemlatch-{args.tag}-{args.platform}"
+    name = f"gemrelay-{args.tag}-{args.platform}"
     windows = args.platform.startswith("windows")
-    with tempfile.TemporaryDirectory(prefix="gemlatch-package-") as directory:
+    with tempfile.TemporaryDirectory(prefix="gemrelay-package-") as directory:
         base = Path(directory)
         package = base / name
         package.mkdir()
-        executable = "gemlatch.exe" if windows else "gemlatch"
+        executable = "gemrelay.exe" if windows else "gemrelay"
         shutil.copy2(args.binary, package / executable)
         (package / executable).chmod(0o755)
         for file in ("allowlist.toml", "README.md", "README.zh-CN.md", "LICENSE", "NOTICE"):
@@ -71,7 +71,7 @@ def main():
                 "verify-public.ps1",
                 "start-chrome.ps1",
                 "start-broker.ps1",
-                "watch-gemlatch.ps1",
+                "watch-gemrelay.ps1",
                 "install-windows-task.ps1",
             ):
                 shutil.copy2(ROOT / "scripts" / file, package / "scripts" / file)

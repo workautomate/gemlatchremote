@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Single-turn dispatch helper for `gemlatch delegate` on Windows PowerShell 5.1+.
+Single-turn dispatch helper for `gemrelay delegate` on Windows PowerShell 5.1+.
 #>
 [CmdletBinding()]
 param(
@@ -46,19 +46,19 @@ param(
 
     [switch]$StopOnError,
 
-    [string]$Mention = $(if ($env:GEMLATCH_MENTION) { $env:GEMLATCH_MENTION } else { 'gemlatch' }),
+    [string]$Mention = $(if ($env:GEMRELAY_MENTION) { $env:GEMRELAY_MENTION } else { 'gemrelay' }),
 
-    [string]$UiMode = $env:GEMLATCH_UI_MODE,
+    [string]$UiMode = $env:GEMRELAY_UI_MODE,
 
-    [string]$WebModel = $env:GEMLATCH_WEB_MODEL,
+    [string]$WebModel = $env:GEMRELAY_WEB_MODEL,
 
-    [string]$BrokerUrl = $env:GEMLATCH_BROKER_URL,
+    [string]$BrokerUrl = $env:GEMRELAY_BROKER_URL,
 
-    [string]$BrokerTokenFile = $env:GEMLATCH_BROKER_TOKEN_FILE,
+    [string]$BrokerTokenFile = $env:GEMRELAY_BROKER_TOKEN_FILE,
 
-    [string]$ClientId = $env:GEMLATCH_CLIENT_ID,
+    [string]$ClientId = $env:GEMRELAY_CLIENT_ID,
 
-    [string]$GemlatchBin = $env:GEMLATCH_BIN,
+    [string]$GemrelayBin = $env:GEMRELAY_BIN,
 
     [int]$TimeoutSec = 600,
 
@@ -112,31 +112,31 @@ function Write-ErrorJson([string]$ErrorCode, [string]$Message, [hashtable]$Extra
     Write-Output ($payload | ConvertTo-Json -Compress -Depth 6)
 }
 
-function Resolve-GemlatchBinary([string]$Explicit) {
+function Resolve-GemrelayBinary([string]$Explicit) {
     if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
         if (Test-Path -LiteralPath $Explicit) {
             return (Resolve-Path -LiteralPath $Explicit).Path
         }
         return $null
     }
-    $fromPath = Get-Command gemlatch -ErrorAction SilentlyContinue
+    $fromPath = Get-Command gemrelay -ErrorAction SilentlyContinue
     if ($fromPath) {
         return $fromPath.Source
     }
-    $portable = Join-Path $PSScriptRoot '..\gemlatch.exe'
+    $portable = Join-Path $PSScriptRoot '..\gemrelay.exe'
     if (Test-Path -LiteralPath $portable) {
         return (Resolve-Path -LiteralPath $portable).Path
     }
-    $fallback = Join-Path $PSScriptRoot '..\target\release\gemlatch.exe'
+    $fallback = Join-Path $PSScriptRoot '..\target\release\gemrelay.exe'
     if (Test-Path -LiteralPath $fallback) {
         return (Resolve-Path -LiteralPath $fallback).Path
     }
     return $null
 }
 
-$binPath = Resolve-GemlatchBinary $GemlatchBin
+$binPath = Resolve-GemrelayBinary $GemrelayBin
 if (-not $binPath) {
-    Write-ErrorJson 'gemlatch_not_found' 'Cannot locate gemlatch binary via -GemlatchBin, $env:GEMLATCH_BIN, PATH, ..\gemlatch.exe, or ..\target\release\gemlatch.exe.'
+    Write-ErrorJson 'gemrelay_not_found' 'Cannot locate gemrelay binary via -GemrelayBin, $env:GEMRELAY_BIN, PATH, ..\gemrelay.exe, or ..\target\release\gemrelay.exe.'
     exit 1
 }
 
@@ -158,7 +158,7 @@ if (-not $CheckOnly) {
                 Write-ErrorJson 'missing_task_input' 'Provide -TaskFile, -TaskText, or -BatchFile.' @{} 1
                 exit 1
             }
-            $tempTaskFile = Join-Path ([System.IO.Path]::GetTempPath()) ("gemlatch-task-" + [System.Guid]::NewGuid().ToString('N') + ".md")
+            $tempTaskFile = Join-Path ([System.IO.Path]::GetTempPath()) ("gemrelay-task-" + [System.Guid]::NewGuid().ToString('N') + ".md")
             [System.IO.File]::WriteAllText($tempTaskFile, $TaskText, $utf8NoBom)
             $resolvedTaskFile = $tempTaskFile
         } else {
@@ -192,7 +192,7 @@ try {
 }
 
 if ([string]::IsNullOrWhiteSpace($healthRaw)) {
-    Write-ErrorJson 'gateway_unreachable' "Cannot reach gemlatch gateway at $healthUrl" @{} 10
+    Write-ErrorJson 'gateway_unreachable' "Cannot reach gemrelay gateway at $healthUrl" @{} 10
     exit 10
 }
 

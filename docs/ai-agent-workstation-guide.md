@@ -1,29 +1,29 @@
-# GemLatch 开发机端（MCP 网关与 CLI 客户端）AI Agent 操作手册
+# GemRelay 开发机端（MCP 网关与 CLI 客户端）AI Agent 操作手册
 
-> **文档定位**：本文档面向运行在开发机（Windows / Linux / macOS / WSL）上的 AI Agent（Claude Code、Cursor、Antigravity、自定义编排器）及 Skill 编写者。文档穷举了开发机端 `gemlatch` 二进制的 **全部根参数、全部子命令参数、全部 16 个 MCP 工具 Schema、本地 HTTP 控制面、`config.toml`、`allowlist.toml`、环境变量、退出码与日志诊断方法**，使 AI 能够直接据此编写高可靠性的 Skill 或调用手册。
+> **文档定位**：本文档面向运行在开发机（Windows / Linux / macOS / WSL）上的 AI Agent（Claude Code、Cursor、Antigravity、自定义编排器）及 Skill 编写者。文档穷举了开发机端 `gemrelay` 二进制的 **全部根参数、全部子命令参数、全部 16 个 MCP 工具 Schema、本地 HTTP 控制面、`config.toml`、`allowlist.toml`、环境变量、退出码与日志诊断方法**，使 AI 能够直接据此编写高可靠性的 Skill 或调用手册。
 
 ---
 
 ## 1. 工作流模式总览
 
-开发机**无需安装 Chrome**，只需一个 `gemlatch.exe` / `gemlatch` 二进制文件。根据任务类型分为三种模式：
+开发机**无需安装 Chrome**，只需一个 `gemrelay.exe` / `gemrelay` 二进制文件。根据任务类型分为三种模式：
 
 | 模式 | 所需进程 | 是否需要本地 MCP 网关 | 是否需要远端 Broker | 典型命令 |
 |---|---|---|---|---|
-| **模式 A：独立 Web 能力** | 仅单次 CLI 命令 | **否** | 是（或本机 CDP） | `gemlatch research`、`gemlatch imagine`、`gemlatch doctor` |
-| **模式 B：本地 MCP 网关** | 常驻 `gemlatch --root <REPO>` + Reverse MCP Hub（`--connect-broker`，零开发机隧道）或传统 HTTPS 隧道（`cloudflared`/`ngrok`） | **是** | 可选（`--connect-broker` 时需 Broker） | `gemlatch --root . --connect-broker` |
-| **模式 C：闭环委派（Delegate）** | 常驻 `gemlatch --root <REPO> --enable-delegate --connect-broker` + 远端 Broker（零开发机隧道；亦兼容本机隧道 + 本机 CDP） | **是** | **是**（或本机 CDP） | `gemlatch delegate --prompt "..." --isolate` |
+| **模式 A：独立 Web 能力** | 仅单次 CLI 命令 | **否** | 是（或本机 CDP） | `gemrelay research`、`gemrelay imagine`、`gemrelay doctor` |
+| **模式 B：本地 MCP 网关** | 常驻 `gemrelay --root <REPO>` + Reverse MCP Hub（`--connect-broker`，零开发机隧道）或传统 HTTPS 隧道（`cloudflared`/`ngrok`） | **是** | 可选（`--connect-broker` 时需 Broker） | `gemrelay --root . --connect-broker` |
+| **模式 C：闭环委派（Delegate）** | 常驻 `gemrelay --root <REPO> --enable-delegate --connect-broker` + 远端 Broker（零开发机隧道；亦兼容本机隧道 + 本机 CDP） | **是** | **是**（或本机 CDP） | `gemrelay delegate --prompt "..." --isolate` |
 
 ---
 
 ## 2. 配置文件与环境变量（全局优先级）
 
-**参数解析优先级（从高到低）**：`CLI 显式参数 > 环境变量 > ~/.config/gemlatch/config.toml > 内置默认值`。
+**参数解析优先级（从高到低）**：`CLI 显式参数 > 环境变量 > ~/.config/gemrelay/config.toml > 内置默认值`。
 
 ### 2.1 用户级配置文件 `config.toml`
 
-- **Windows 路径**：`%USERPROFILE%\.config\gemlatch\config.toml`（若设置了 `XDG_CONFIG_HOME`，优先读 `$XDG_CONFIG_HOME/gemlatch/config.toml`）
-- **Linux / macOS 路径**：`~/.config/gemlatch/config.toml`
+- **Windows 路径**：`%USERPROFILE%\.config\gemrelay\config.toml`（若设置了 `XDG_CONFIG_HOME`，优先读 `$XDG_CONFIG_HOME/gemrelay/config.toml`）
+- **Linux / macOS 路径**：`~/.config/gemrelay/config.toml`
 
 全部支持字段：
 
@@ -33,7 +33,7 @@ broker_url = "http://192.168.1.100:3007"
 # 备选地址（主地址 2s 健康探测不可达时自动无缝切换，如公网 Cloudflare Tunnel）
 broker_fallback_url = "https://broker.example.com"
 # 二选一：推荐用文件路径（支持 ~/ 展开，Unix 建议 0600），也可直接写 broker_token
-broker_token_file = "~/.config/gemlatch/broker.token"
+broker_token_file = "~/.config/gemrelay/broker.token"
 # broker_token = "<43-char-token>"
 # 可选：Cloudflare Zero Trust Access Service Token（公网 Tunnel 启用 Access 保护时填写）
 # cf_access_client_id = "<client-id>.access"
@@ -44,13 +44,13 @@ client_id = "win-dev-01"
 connect_broker = true
 
 # Delegate 默认交互选项
-mention = "gemlatch"         # Gemini Web 自定义 MCP App 名称（不含或含 @ 均可）
+mention = "gemrelay"         # Gemini Web 自定义 MCP App 名称（不含或含 @ 均可）
 ui_mode = "task"             # 强制 UI 模式门禁（如 "task" 或 "chat"），不满足则 fail-closed
 web_model = "Hydrogen,Pro"   # 逗号分隔候选模型列表
 
 # 全局结构化日志默认值
 log_level = "warn"           # off | error | warn | info | debug | trace
-log_file = "~/.config/gemlatch/logs/client.log"
+log_file = "~/.config/gemrelay/logs/client.log"
 log_max_mb = 10              # 单文件轮转上限（MiB），保留 .1..5；0 禁用轮转
 ```
 
@@ -58,19 +58,19 @@ log_max_mb = 10              # 单文件轮转上限（MiB），保留 .1..5；0
 
 | 环境变量 | 对应 CLI 参数 | 适用范围 |
 |---|---|---|
-| `GEMLATCH_BROKER_URL` | `--broker-url` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch`, `research`, `imagine`, `doctor` |
-| `GEMLATCH_BROKER_FALLBACK_URL` | `--broker-fallback-url` | 同上 |
-| `GEMLATCH_BROKER_TOKEN` | `--broker-token` | 同上（注意：明文 Token 会自动注册到日志脱敏表） |
-| `GEMLATCH_BROKER_TOKEN_FILE` | `--broker-token-file` | 同上 |
-| `GEMLATCH_CF_ACCESS_CLIENT_ID` | — | Cloudflare Access Service Token Client ID（与 `config.toml` 同名字段等效） |
-| `GEMLATCH_CF_ACCESS_CLIENT_SECRET` | — | Cloudflare Access Service Token Client Secret（自动注册到日志脱敏表） |
-| `GEMLATCH_CLIENT_ID` | `--client-id` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch`, `research`, `imagine` |
-| `GEMLATCH_MENTION` | `--mention` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch` |
-| `GEMLATCH_UI_MODE` | `--ui-mode` | `delegate`, `delegate-batch` |
-| `GEMLATCH_WEB_MODEL` | `--web-model` | `delegate`, `delegate-batch` |
-| `GEMLATCH_LOG` | `--log-level` | 全局（所有模式与子命令） |
-| `GEMLATCH_LOG_FILE` | `--log-file` | 全局 |
-| `GEMLATCH_LOG_MAX_MB` | `--log-max-mb` | 全局 |
+| `GEMRELAY_BROKER_URL` | `--broker-url` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch`, `research`, `imagine`, `doctor` |
+| `GEMRELAY_BROKER_FALLBACK_URL` | `--broker-fallback-url` | 同上 |
+| `GEMRELAY_BROKER_TOKEN` | `--broker-token` | 同上（注意：明文 Token 会自动注册到日志脱敏表） |
+| `GEMRELAY_BROKER_TOKEN_FILE` | `--broker-token-file` | 同上 |
+| `GEMRELAY_CF_ACCESS_CLIENT_ID` | — | Cloudflare Access Service Token Client ID（与 `config.toml` 同名字段等效） |
+| `GEMRELAY_CF_ACCESS_CLIENT_SECRET` | — | Cloudflare Access Service Token Client Secret（自动注册到日志脱敏表） |
+| `GEMRELAY_CLIENT_ID` | `--client-id` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch`, `research`, `imagine` |
+| `GEMRELAY_MENTION` | `--mention` | 根网关（`--connect-broker`）、`delegate`, `delegate-batch` |
+| `GEMRELAY_UI_MODE` | `--ui-mode` | `delegate`, `delegate-batch` |
+| `GEMRELAY_WEB_MODEL` | `--web-model` | `delegate`, `delegate-batch` |
+| `GEMRELAY_LOG` | `--log-level` | 全局（所有模式与子命令） |
+| `GEMRELAY_LOG_FILE` | `--log-file` | 全局 |
+| `GEMRELAY_LOG_MAX_MB` | `--log-max-mb` | 全局 |
 | `XDG_CONFIG_HOME` | — | 覆盖 `config.toml` 搜索根目录 |
 
 ### 2.3 全局日志参数（可放在任意子命令前后）
@@ -83,9 +83,9 @@ log_max_mb = 10              # 单文件轮转上限（MiB），保留 .1..5；0
 
 ---
 
-## 3. 本地 MCP 网关模式（`gemlatch [ROOT_OPTIONS]`）
+## 3. 本地 MCP 网关模式（`gemrelay [ROOT_OPTIONS]`）
 
-不带子命令直接运行 `gemlatch` 即启动本地 Streamable HTTP MCP 网关（兼容 MCP 协议 `2025-11-25` 与 `2025-03-26`，无状态 HTTP + SSE 防代理缓冲响应头）。
+不带子命令直接运行 `gemrelay` 即启动本地 Streamable HTTP MCP 网关（兼容 MCP 协议 `2025-11-25` 与 `2025-03-26`，无状态 HTTP + SSE 防代理缓冲响应头）。
 
 ### 3.1 根参数全表
 
@@ -210,13 +210,13 @@ allowed_subcommands = ["status", "diff", "log", "branch"]
 | `shell_exec` | `--enable-shell-exec` | `{command: string, subpath?: string, shell?: "powershell"\|"cmd"\|"sh", timeout_ms?: u64, compact?: bool, max_compact_chars?: usize}` | 非沙箱 OS Shell（Windows 默认 `powershell`，Unix 默认 `sh`；默认 60s、上限 300s；返回 JSON `exit_code/stdout/stderr/duration_ms/timed_out/cancelled`）。 |
 | `read_image` | `--enable-read-image` | `{path: string, max_bytes?: usize}` | 读取 PNG/JPEG/WebP/GIF（默认 2 MiB、硬顶 8 MiB），返回元信息 + `ImageContent`。 |
 | `get_pending_task` | `--enable-delegate` | `{task_id?: string}` | 读取本地 Task Bus 当前待办任务指令、约束与上下文文件列表（只读，零审批卡）。 |
-| `report_task_done` | `--enable-delegate` | `{task_id: string, status: "completed"\|"failed"\|"needs_input", summary: string, changed_files?: string[], verification?: string, blockers?: string[], questions?: string[], risk_points?: string[]}` | 幂等回报任务结果；若配置了服务端 `--acceptance` 命令，会在此刻自动执行验收门禁并唤醒 `gemlatch delegate`。 |
+| `report_task_done` | `--enable-delegate` | `{task_id: string, status: "completed"\|"failed"\|"needs_input", summary: string, changed_files?: string[], verification?: string, blockers?: string[], questions?: string[], risk_points?: string[]}` | 幂等回报任务结果；若配置了服务端 `--acceptance` 命令，会在此刻自动执行验收门禁并唤醒 `gemrelay delegate`。 |
 
 ---
 
 ## 5. 全部 CLI 子命令完整参数手册
 
-### 5.1 `gemlatch delegate`（单任务闭环派单）
+### 5.1 `gemrelay delegate`（单任务闭环派单）
 
 向 Gemini Web 派发本地开发任务并阻塞等待结构化结果（或 `--detach` 后台运行）。
 
@@ -241,7 +241,7 @@ allowed_subcommands = ["status", "diff", "log", "branch"]
 - `--share-cargo-target`（需 `--isolate`）：隔离区复用水库原 Cargo `target/` 目录加速编译。
 - `--allow-write <GLOB>` / `--forbid-write <GLOB>`（可重复）：任务级 `safe_patch` 写围栏。
 - `--workspace <DIR>`：若运行中网关当前根目录不同，派单前自动热切换。
-- `--detach`：后台 Worker 执行，立即返回 `task_id`（后续用 `gemlatch wait <task_id>` 获取报告）。
+- `--detach`：后台 Worker 执行，立即返回 `task_id`（后续用 `gemrelay wait <task_id>` 获取报告）。
 
 **连接、模型门禁、会话与超时**：
 - `--port <PORT>`（默认 `3006`）：本地 MCP 网关端口。
@@ -256,7 +256,7 @@ allowed_subcommands = ["status", "diff", "log", "branch"]
 - `--timeout-sec <SEC>`（默认 `600`）：总超时秒数。
 - `--approval-timeout-sec <SEC>`（默认 `180`）：兼容保留参数（检测到 Allow/Deny 审批卡即刻返回退出码 `4`）。
 - `--no-nudge`：禁用写任务的一次性 `report_task_done` 自动催促。
-- `--allow-text-sentinel`：允许无 `--acceptance` 时回退解析带匹配 `task_id` 的 `GEMLATCH_DONE:` 文本哨兵。
+- `--allow-text-sentinel`：允许无 `--acceptance` 时回退解析带匹配 `task_id` 的 `GEMRELAY_DONE:` 文本哨兵。
 - `--selectors <PATH>`：覆盖 DOM 选择器 TOML。
 
 **输出与独立交叉评审（Cross-Review）**：
@@ -268,19 +268,19 @@ allowed_subcommands = ["status", "diff", "log", "branch"]
 - `--review-timeout-sec <SEC>`（默认 `300`）：交叉评审超时秒数。
 - `--fail-on-review-blocker`：交叉评审发现 `BLOCKER` 或 `CHANGES_REQUESTED` 时以退出码 `14` 退出。
 
-### 5.2 `gemlatch delegate-batch`（批量队列派单）
+### 5.2 `gemrelay delegate-batch`（批量队列派单）
 
 ```bash
-gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json|markdown] [...]
+gemrelay delegate-batch --batch-file tasks.json [--stop-on-error] [--format json|markdown] [...]
 ```
 
 支持参数：`--batch-file`（必填）、`--port`（`3006`）、`--cdp-port`（`9222`）、`--broker-url`、`--broker-fallback-url`、`--broker-token`、`--broker-token-file`、`--client-id`、`--mention`、`--ui-mode`、`--web-model`、`--task-reasoning`、`--stop-on-error`、`--max-stdout-bytes`（`3072`）、`--report-path`、`--format`（`json`）、`--selectors`。
 
-### 5.3 `gemlatch wait <TASK_ID>`（等待后台任务）
+### 5.3 `gemrelay wait <TASK_ID>`（等待后台任务）
 
 参数：`task_id`（位置参数）、`--port`（`3006`）、`--timeout`（默认 `600`，范围 `1..=86400`）、`--format`（`json|markdown`）。
 
-### 5.4 `gemlatch research`（独立 Deep Research，无需本地 MCP 网关）
+### 5.4 `gemrelay research`（独立 Deep Research，无需本地 MCP 网关）
 
 自动激活 Gemini Web Deep Research、**自动点击 `Start research` 确认研究方案**、轮询直至完整报告生成并落盘。
 
@@ -296,7 +296,7 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 | `--format <json\|markdown>` | `json` | stdout 输出格式（`json` 返回 `{ok, status, chat_url, plan_confirmed, elapsed_sec, output_file, report_chars, report, error}`） |
 | `--cdp-port` / `--selectors` / `--broker-url` / `--broker-fallback-url` / `--broker-token` / `--broker-token-file` / `--client-id` | 同 `config.toml` | 连接与 Broker 参数 |
 
-### 5.5 `gemlatch imagine`（独立生图，无需本地 MCP 网关）
+### 5.5 `gemrelay imagine`（独立生图，无需本地 MCP 网关）
 
 自动激活 Gemini Web Create image（Imagen），在 Chrome 会话上下文内直接提取原始图片字节（规避 Google 外链 403）并保存到本地。
 
@@ -312,31 +312,31 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 | `--format <json\|markdown>` | `json` | stdout 输出格式（`json` 返回 `{ok, status, chat_url, elapsed_sec, images:[{path, mime_type, width, height, bytes}], text, error}`） |
 | `--cdp-port` / `--selectors` / `--broker-url` / `--broker-fallback-url` / `--broker-token` / `--broker-token-file` / `--client-id` | 同 `config.toml` | 连接与 Broker 参数 |
 
-### 5.6 `gemlatch doctor`（端到端环境诊断）
+### 5.6 `gemrelay doctor`（端到端环境诊断）
 
 检查本地 MCP 网关 `/health`、恢复日志状态、远端 Broker（或本地 CDP）连通性、活跃会话与冷却表。
 参数：`--port`（`3006`）、`--cdp-port`（`9222`）、`--selectors`、`--format`（`text|json`，默认 `text`）、`--skip-cdp`、`--broker-url`、`--broker-fallback-url`、`--broker-token`、`--broker-token-file`。
 
-### 5.7 `gemlatch task` / `gemlatch workspace` / `gemlatch install-rule`
+### 5.7 `gemrelay task` / `gemrelay workspace` / `gemrelay install-rule`
 
-- **`gemlatch task probe-cdp`** `--cdp-port 9222 [--selectors <PATH>]`：直接探测本地 CDP 与 Gemini DOM。
-- **`gemlatch task status [TASK_ID]`** `--port 3006`：查询指定或最新任务状态与心跳。
-- **`gemlatch task cancel <TASK_ID>`** `--port 3006 [--abort-inflight]`：取消活跃任务。
-- **`gemlatch task submit`** `--port 3006 (--task-file|--prompt) [--constraint ...] [--acceptance ...] [--acceptance-note ...] [--acceptance-cwd ...] [--acceptance-timeout-sec 180] [--max-acceptance-retries 3] [--template ...] [--context-file ...] [--review-feedback ...] [--force]`：仅向本地 Task Bus 投递任务而不驱动浏览器。
-- **`gemlatch workspace get`** `--port 3006` / **`gemlatch workspace set <PATH>`** `--port 3006`：查询或热切换运行中网关的工作区根目录。
-- **`gemlatch install-rule`** `--agent <antigravity|claude|cursor> [--mention gemlatch] [--lang zh|en] [--scope global|project] [--project-dir <DIR>] [--dispatch-script <PATH>] [--ui-mode ...] [--web-model ...] [--broker-url ...] [--broker-token-file ...] [--output <PATH>] [--dry-run] [--force]`：自动生成并安装对应 AI IDE 的委派规则文件。
+- **`gemrelay task probe-cdp`** `--cdp-port 9222 [--selectors <PATH>]`：直接探测本地 CDP 与 Gemini DOM。
+- **`gemrelay task status [TASK_ID]`** `--port 3006`：查询指定或最新任务状态与心跳。
+- **`gemrelay task cancel <TASK_ID>`** `--port 3006 [--abort-inflight]`：取消活跃任务。
+- **`gemrelay task submit`** `--port 3006 (--task-file|--prompt) [--constraint ...] [--acceptance ...] [--acceptance-note ...] [--acceptance-cwd ...] [--acceptance-timeout-sec 180] [--max-acceptance-retries 3] [--template ...] [--context-file ...] [--review-feedback ...] [--force]`：仅向本地 Task Bus 投递任务而不驱动浏览器。
+- **`gemrelay workspace get`** `--port 3006` / **`gemrelay workspace set <PATH>`** `--port 3006`：查询或热切换运行中网关的工作区根目录。
+- **`gemrelay install-rule`** `--agent <antigravity|claude|cursor> [--mention gemrelay] [--lang zh|en] [--scope global|project] [--project-dir <DIR>] [--dispatch-script <PATH>] [--ui-mode ...] [--web-model ...] [--broker-url ...] [--broker-token-file ...] [--output <PATH>] [--dry-run] [--force]`：自动生成并安装对应 AI IDE 的委派规则文件。
 
-### 5.8 `gemlatch setup` 与 `gemlatch config import`（闭环可视化配置中心与单行跨机配对）
+### 5.8 `gemrelay setup` 与 `gemrelay config import`（闭环可视化配置中心与单行跨机配对）
 
-- **`gemlatch setup`**（Windows & Linux，Cloudflare 优先）：仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），支持扫描并选择专用 `--user-data-dir` 下的 Chrome Profile（`POST /api/chrome-profiles`）、一键拉起 Chrome 并检测 Gemini 登录状态、实时日志 Tail、配置 Cloudflare Tunnel 与 Access Service Token、展示 Reverse MCP Hub 唯一公网 URL、生成单一真相源 `broker.toml` 与 Windows/Linux 服务文件，并输出单行跨机配对命令。参数：`--port`（默认 `3008`）、`--no-open`、`--output-dir <DIR>`（默认 `./gemlatch-setup-output`）。
-- **`gemlatch config import <gemlatch1:...>`**：在任意开发机（Windows x86_64 / Linux x86_64 / ARM64 / macOS）上导入宿主机导出的配对载荷，自动以 `0600` 权限写入 `broker.token`、备份原有 `config.toml`（`.toml.bak`）并合并更新 Broker 地址、回退地址、Token 路径、`connect_broker` 与 Cloudflare Access 凭据。底层 `BrokerClient` 使用原生 Rustls HTTP/2 连接池，无需本机安装 `curl`。
-- **`gemlatch chrome profiles` & `gemlatch chrome start`**（`v0.8.1+`）：跨平台扫描专用 `--user-data-dir` 下的 Chrome Profile（`--profile-dir`、`--format text|json`），并支持指定或交互式选择 Profile 启动本地回环 CDP Chrome（`--cdp-port`、`--profile-dir`、`--profile <NAME>`、`--pick`、`--no-prompt`、`--url`、`--chrome-path`）。
+- **`gemrelay setup`**（Windows & Linux，Cloudflare 优先）：仅监听回环地址 `127.0.0.1:<port>`（带随机 CSRF Token 与 `Origin`/`Host` 校验），支持扫描并选择专用 `--user-data-dir` 下的 Chrome Profile（`POST /api/chrome-profiles`）、一键拉起 Chrome 并检测 Gemini 登录状态、实时日志 Tail、配置 Cloudflare Tunnel 与 Access Service Token、展示 Reverse MCP Hub 唯一公网 URL、生成单一真相源 `broker.toml` 与 Windows/Linux 服务文件，并输出单行跨机配对命令。参数：`--port`（默认 `3008`）、`--no-open`、`--output-dir <DIR>`（默认 `./gemrelay-setup-output`）。
+- **`gemrelay config import <gemrelay1:...>`**：在任意开发机（Windows x86_64 / Linux x86_64 / ARM64 / macOS）上导入宿主机导出的配对载荷，自动以 `0600` 权限写入 `broker.token`、备份原有 `config.toml`（`.toml.bak`）并合并更新 Broker 地址、回退地址、Token 路径、`connect_broker` 与 Cloudflare Access 凭据。底层 `BrokerClient` 使用原生 Rustls HTTP/2 连接池，无需本机安装 `curl`。
+- **`gemrelay chrome profiles` & `gemrelay chrome start`**（`v0.8.1+`）：跨平台扫描专用 `--user-data-dir` 下的 Chrome Profile（`--profile-dir`、`--format text|json`），并支持指定或交互式选择 Profile 启动本地回环 CDP Chrome（`--cdp-port`、`--profile-dir`、`--profile <NAME>`、`--pick`、`--no-prompt`、`--url`、`--chrome-path`）。
 
 ---
 
 ## 6. 退出码表与 AI Agent 自动化决策策略
 
-`gemlatch delegate` / `wait` 返回确定性退出码，AI Agent 应严格按退出码路由后续动作：
+`gemrelay delegate` / `wait` 返回确定性退出码，AI Agent 应严格按退出码路由后续动作：
 
 | 退出码 | 语义标识 | 含义 | AI Agent 推荐自动策略 |
 |---|---|---|---|
@@ -345,12 +345,12 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 | `2` | `failed` | 任务失败或验收重试耗尽 | 读取完整报告（`report_path`）分析失败原因，补充上下文后可 `--continue` 返工。 |
 | `3` | `needs_input` | Gemini Web 提出阻塞问题 | 提取 `questions[]` 向人类确认，拿到答案后传 `--continue --review-feedback "..."`。 |
 | `4` | `needs_human` | 需人工介入（登录失效 / CAPTCHA / Allow-Deny 审批卡） | **立即停止自动重试**，将 `novnc_url` 或原因汇报给人类处理。 |
-| `5` | `timed_out` | 超过 `--timeout-sec` | 检查 `gemlatch task status`；若任务仍健康可调大 `--timeout-sec` 或拆分任务。 |
+| `5` | `timed_out` | 超过 `--timeout-sec` | 检查 `gemrelay task status`；若任务仍健康可调大 `--timeout-sec` 或拆分任务。 |
 | `6` | `cancelled` | 任务被主动取消 | 结束流程。 |
 | `7` | `completed_unreported` | 页面已停止生成但未调 `report_task_done` | 读取报告中回复摘要，决定是否 `--continue` 催促收尾。 |
-| `10` | `gateway_unreachable` | 本地 MCP 网关 `:3006` 不可达 | 提示启动 `gemlatch --root <REPO> --enable-delegate` 或检查 `--port`。 |
+| `10` | `gateway_unreachable` | 本地 MCP 网关 `:3006` 不可达 | 提示启动 `gemrelay --root <REPO> --enable-delegate` 或检查 `--port`。 |
 | `11` | `workspace_conflict` | 工作区正被其他活跃任务占用或租约冲突 | 等待现有任务完成，或确认安全后传 `--force`。 |
-| `12` | `cdp_unavailable` | 本地 Chrome CDP 或远端 Broker 不可达 | 运行 `gemlatch doctor --format json --log-level debug` 定位网络/隧道/Chrome 状态。 |
+| `12` | `cdp_unavailable` | 本地 Chrome CDP 或远端 Broker 不可达 | 运行 `gemrelay doctor --format json --log-level debug` 定位网络/隧道/Chrome 状态。 |
 | `13` | `gate_mismatch` | 未满足 `--ui-mode` 或 `--web-model` 门禁 | 检查模型名称拼写或切换候选列表。 |
 | `14` | `review_rejected` | `--cross-review --fail-on-review-blocker` 检出阻塞问题 | 读取评审意见并走返工流程。 |
 | `15` | `rate_limited` | 模型触发限流（已写入跨机冷却表） | 换用候选列表中的其他模型，或等待 `retry_after_sec` 后重试。 |
@@ -363,20 +363,20 @@ gemlatch delegate-batch --batch-file tasks.json [--stop-on-error] [--format json
 
 ```powershell
 # 1) 诊断全链路，开启 debug 级别并输出到日志文件（stdout 仍保持纯净 JSON）
-gemlatch --log-level debug --log-file "$env:USERPROFILE\.config\gemlatch\logs\debug.log" doctor --format json
+gemrelay --log-level debug --log-file "$env:USERPROFILE\.config\gemrelay\logs\debug.log" doctor --format json
 
 # 2) 查看主备 Broker 探测切换、HTTP 耗时与错误详情（排查 cloudflared 502/超时）
-gemlatch --log-level debug research --prompt "test" --timeout-sec 120
+gemrelay --log-level debug research --prompt "test" --timeout-sec 120
 
 # 3) 排查本地 MCP 网关收到的每个 HTTP 请求与状态码（/mcp/<key> 自动脱敏为 /mcp/[REDACTED]）
-gemlatch --log-level debug --log-file "$env:USERPROFILE\.config\gemlatch\logs\gateway.log" --root . --enable-delegate
+gemrelay --log-level debug --log-file "$env:USERPROFILE\.config\gemrelay\logs\gateway.log" --root . --enable-delegate
 ```
 
 ### 7.2 供 AI Agent 编写开发机 Skill 的最小规范
 
 当 AI Agent 基于本文档生成 `SKILL.md` 时，建议内置以下四条黄金规则：
 
-1. **先诊后派**：首次执行或遇到退出码 `10`/`12` 时，先运行 `gemlatch doctor --format json`，根据 JSON 诊断决定修复动作。
-2. **优先独立工具**：纯调研用 `gemlatch research -o <file>`，纯生图用 `gemlatch imagine -o <file>`，不启动多余的本地 MCP 网关。
-3. **代码委派默认隔离**：调用 `gemlatch delegate` 修改代码时，默认附加 `--isolate --format json --acceptance "preset:cargo_check"`（或项目对应验收预设），确保主工作区零污染；交付前校验 `isolation.artifact_status == "verified"`。
+1. **先诊后派**：首次执行或遇到退出码 `10`/`12` 时，先运行 `gemrelay doctor --format json`，根据 JSON 诊断决定修复动作。
+2. **优先独立工具**：纯调研用 `gemrelay research -o <file>`，纯生图用 `gemrelay imagine -o <file>`，不启动多余的本地 MCP 网关。
+3. **代码委派默认隔离**：调用 `gemrelay delegate` 修改代码时，默认附加 `--isolate --format json --acceptance "preset:cargo_check"`（或项目对应验收预设），确保主工作区零污染；交付前校验 `isolation.artifact_status == "verified"`。
 4. **退出码驱动分支**：严禁忽略非零退出码；遇到退出码 `4`（`needs_human`）或 `3`（`needs_input`）必须中止循环并清晰转交用户，遇到 `15`（`rate_limited`）切换备选模型或延后执行。

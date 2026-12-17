@@ -15,7 +15,7 @@ fn advisory_payload(layers: usize) -> String {
 
 #[test]
 fn json_advisory_child() {
-    if std::env::var_os("GEMLATCH_JSON_ADVISORY_CHILD").is_none() {
+    if std::env::var_os("GEMRELAY_JSON_ADVISORY_CHILD").is_none() {
         return;
     }
     // The advisory's exact raw_value feature reproducer. A successful parse
@@ -32,7 +32,7 @@ fn json_advisory_child() {
 fn rustsec_2026_0650_cannot_terminate_parser_process() {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "json_advisory_child", "--nocapture"])
-        .env("GEMLATCH_JSON_ADVISORY_CHILD", "1")
+        .env("GEMRELAY_JSON_ADVISORY_CHILD", "1")
         .stdin(Stdio::null())
         .spawn()
         .unwrap();

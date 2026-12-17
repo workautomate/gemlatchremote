@@ -1255,10 +1255,10 @@ mod tests {
 
     #[test]
     fn restore_crash_child() {
-        let Ok(root) = std::env::var("GEMLATCH_RESTORE_CRASH_ROOT") else {
+        let Ok(root) = std::env::var("GEMRELAY_RESTORE_CRASH_ROOT") else {
             return;
         };
-        let id = std::env::var("GEMLATCH_RESTORE_CRASH_ID").unwrap();
+        let id = std::env::var("GEMRELAY_RESTORE_CRASH_ID").unwrap();
         let manager = SnapshotManager::new(root).unwrap();
         let _ = manager.restore_with_hook(Some(&id), &mut |phase, index| {
             if phase == "after_replace" && index == 0 {
@@ -1278,8 +1278,8 @@ mod tests {
                 "snapshot::tests::restore_crash_child",
                 "--nocapture",
             ])
-            .env("GEMLATCH_RESTORE_CRASH_ROOT", temp.path())
-            .env("GEMLATCH_RESTORE_CRASH_ID", &id)
+            .env("GEMRELAY_RESTORE_CRASH_ROOT", temp.path())
+            .env("GEMRELAY_RESTORE_CRASH_ID", &id)
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(73));

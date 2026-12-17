@@ -326,7 +326,7 @@ pub async fn run_wait(port: u16, id: &str, timeout: u64, format: OutputFormat) -
             if format == OutputFormat::Json {
                 println!("{}", emit_error_json(&error));
             } else {
-                eprintln!("gemlatch wait: {}", error.message);
+                eprintln!("gemrelay wait: {}", error.message);
             }
             error.kind.exit_code()
         }

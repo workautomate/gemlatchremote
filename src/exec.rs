@@ -434,12 +434,12 @@ impl AllowlistExecutor {
             .env("CARGO_TERM_COLOR", "never");
         for (key, _) in std::env::vars_os() {
             if let Some(name) = key.to_str()
-                && name.starts_with("GEMLATCH_")
+                && name.starts_with("GEMRELAY_")
                 && (name.contains("TOKEN")
                     || name.contains("SECRET")
                     || name.contains("KEY")
-                    || name == "GEMLATCH_BROKER_URL"
-                    || name == "GEMLATCH_BROKER_FALLBACK_URL")
+                    || name == "GEMRELAY_BROKER_URL"
+                    || name == "GEMRELAY_BROKER_FALLBACK_URL")
             {
                 command.env_remove(&key);
             }

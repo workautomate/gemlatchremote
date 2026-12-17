@@ -1,4 +1,4 @@
-//! Axum HTTP server for the dedicated Chrome CDP Broker (`gemlatch broker`).
+//! Axum HTTP server for the dedicated Chrome CDP Broker (`gemrelay broker`).
 //!
 //! Runs exclusively on the Chrome host:
 //! - Listens on a private network address (`--bind <tailscale-ip>:3007`) with Bearer auth.
@@ -196,7 +196,7 @@ impl BrokerState {
         if entry.failures >= AUTH_FAIL_THRESHOLD {
             entry.banned_until_unix = now.saturating_add(AUTH_BAN_DURATION_SEC);
             crate::log_warn!(
-                target: "gemlatch::broker::auth",
+                target: "gemrelay::broker::auth",
                 "banning {ip} for {AUTH_BAN_DURATION_SEC}s after {} failed auth attempts",
                 entry.failures
             );
@@ -270,7 +270,7 @@ impl BrokerState {
             }
         }
         let payload = serde_json::json!({
-            "event": "gemlatch_broker_blocked",
+            "event": "gemrelay_broker_blocked",
             "session_id": session_id,
             "client_id": client_id,
             "mention": mention,
@@ -284,7 +284,7 @@ impl BrokerState {
         tokio::spawn(async move {
             if let Err(err) = post_http_webhook(&webhook_url, &payload).await {
                 crate::log_warn!(
-                    target: "gemlatch::broker::webhook",
+                    target: "gemrelay::broker::webhook",
                     "notify_webhook failed: {err}"
                 );
             }
@@ -422,7 +422,7 @@ pub async fn run_broker_server(
     if !addr.ip().is_loopback() {
         if config.allow_cidrs.is_empty() {
             crate::log_warn!(
-                target: "gemlatch::broker",
+                target: "gemrelay::broker",
                 "listening on non-loopback address {addr} without --allow-cidrs; prefer --bind 127.0.0.1:3007 behind cloudflared, or restrict direct LAN peers with --allow-cidrs (e.g. 192.168.0.0/16)"
             );
         } else {
@@ -433,7 +433,7 @@ pub async fn run_broker_server(
                 .collect::<Vec<_>>()
                 .join(", ");
             crate::log_info!(
-                target: "gemlatch::broker",
+                target: "gemrelay::broker",
                 "listening on {addr} with LAN allowlist [loopback, {allowed}]"
             );
         }
@@ -444,21 +444,21 @@ pub async fn run_broker_server(
             || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://"))
         {
             crate::log_warn!(
-                target: "gemlatch::broker",
+                target: "gemrelay::broker",
                 "--notify-webhook must be a valid http:// or https:// URL without control characters"
             );
         }
     }
     match list_targets(config.cdp_port, Duration::from_secs(2)).await {
         Ok(targets) => crate::log_info!(
-            target: "gemlatch::broker",
+            target: "gemrelay::broker",
             "listening on {addr}; cdp=127.0.0.1:{} (reachable, {} targets); max_concurrency={max_concurrency}; hub_mcp_key_file={}",
             config.cdp_port,
             targets.len(),
             config.hub_mcp_key_file.display()
         ),
         Err(err) => crate::log_warn!(
-            target: "gemlatch::broker",
+            target: "gemrelay::broker",
             "listening on {addr}; cdp=127.0.0.1:{} (NOT reachable yet: {err}); max_concurrency={max_concurrency}; hub_mcp_key_file={}",
             config.cdp_port,
             config.hub_mcp_key_file.display()
@@ -579,7 +579,7 @@ async fn dispatch_hub_mcp(
     let client_ip = extract_client_ip(&request);
     if let Some(retry_after_sec) = state.check_auth_ban(&client_ip) {
         crate::log_warn!(
-            target: "gemlatch::broker::auth",
+            target: "gemrelay::broker::auth",
             "rejected banned client {client_ip} on /mcp (retry_after={retry_after_sec}s)"
         );
         return Err(broker_err(
@@ -592,7 +592,7 @@ async fn dispatch_hub_mcp(
     if !state.verify_hub_mcp_key(&hub_key) {
         state.record_auth_failure(&client_ip);
         crate::log_warn!(
-            target: "gemlatch::broker::auth",
+            target: "gemrelay::broker::auth",
             "rejected invalid hub_mcp_key from {client_ip}"
         );
         return Err(broker_err(
@@ -688,7 +688,7 @@ async fn require_bearer(
         && !peer_ip_allowed(&state.config.allow_cidrs, peer.ip())
     {
         crate::log_warn!(
-            target: "gemlatch::broker::auth",
+            target: "gemrelay::broker::auth",
             "rejected {method} {path} from disallowed peer {}",
             peer.ip()
         );
@@ -702,7 +702,7 @@ async fn require_bearer(
     let client_ip = extract_client_ip(&request);
     if let Some(retry_after_sec) = state.check_auth_ban(&client_ip) {
         crate::log_warn!(
-            target: "gemlatch::broker::auth",
+            target: "gemrelay::broker::auth",
             "rejected banned client {client_ip} on {method} {path} (retry_after={retry_after_sec}s)"
         );
         return Err(broker_err(
@@ -719,7 +719,7 @@ async fn require_bearer(
     if !state.verify_bearer(auth) {
         state.record_auth_failure(&client_ip);
         crate::log_warn!(
-            target: "gemlatch::broker::auth",
+            target: "gemrelay::broker::auth",
             "unauthorized {method} {path} from {client_ip}"
         );
         return Err(broker_err(
@@ -735,12 +735,12 @@ async fn require_bearer(
     let elapsed_ms = started.elapsed().as_millis();
     if status >= 500 {
         crate::log_warn!(
-            target: "gemlatch::broker::http",
+            target: "gemrelay::broker::http",
             "{client_ip} {method} {path} -> {status} ({elapsed_ms} ms)"
         );
     } else {
         crate::log_debug!(
-            target: "gemlatch::broker::http",
+            target: "gemrelay::broker::http",
             "{client_ip} {method} {path} -> {status} ({elapsed_ms} ms)"
         );
     }
@@ -786,7 +786,7 @@ async fn handle_set_log_level(
     crate::logging::set_level(parsed);
     let level_str = parsed.as_str().to_ascii_lowercase();
     crate::log_info!(
-        target: "gemlatch::broker",
+        target: "gemrelay::broker",
         "runtime log level updated to '{level_str}'"
     );
     Ok(Json(SetLogLevelResponse {
@@ -998,7 +998,7 @@ async fn handle_acquire_session(
                     ) =>
             {
                 eprintln!(
-                    "gemlatch broker WARNING: fresh tab setup failed ({}: {}); retrying on a new tab",
+                    "gemrelay broker WARNING: fresh tab setup failed ({}: {}); retrying on a new tab",
                     body.0.error, body.0.message
                 );
                 drop(tab_guard);
@@ -1196,7 +1196,7 @@ async fn setup_session_on_tab(
             Ok(true) => {}
             Ok(false) => {
                 eprintln!(
-                    "gemlatch broker WARNING: web_tool '{}' control not found in Gemini UI; continuing with prompt",
+                    "gemrelay broker WARNING: web_tool '{}' control not found in Gemini UI; continuing with prompt",
                     tool.as_str()
                 );
             }

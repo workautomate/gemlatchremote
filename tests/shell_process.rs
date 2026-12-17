@@ -1,6 +1,6 @@
-use gemlatch::process;
+use gemrelay::process;
 #[cfg(windows)]
-use gemlatch::shell;
+use gemrelay::shell;
 
 use std::io::Write;
 use std::time::Duration;
@@ -16,7 +16,7 @@ fn fixture_command(mode: &str) -> Command {
         "--nocapture",
         "--test-threads=1",
     ]);
-    command.env("GEMLATCH_SHELL_PROCESS_FIXTURE", mode);
+    command.env("GEMRELAY_SHELL_PROCESS_FIXTURE", mode);
     command
 }
 
@@ -27,7 +27,7 @@ fn fixture_command(mode: &str) -> Command {
     reason = "Fixture intentionally leaves a descendant for the supervising Job/process-group cleanup test"
 )]
 fn fixture_process() {
-    let mode = std::env::var("GEMLATCH_SHELL_PROCESS_FIXTURE").unwrap_or_default();
+    let mode = std::env::var("GEMRELAY_SHELL_PROCESS_FIXTURE").unwrap_or_default();
     if mode == "tree" || mode == "tree_exit" {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args([
@@ -36,11 +36,11 @@ fn fixture_process() {
             "--nocapture",
             "--test-threads=1",
         ]);
-        child.env("GEMLATCH_SHELL_PROCESS_FIXTURE", "sleep");
-        child.env_remove("GEMLATCH_SHELL_PROCESS_PID_FILE");
+        child.env("GEMRELAY_SHELL_PROCESS_FIXTURE", "sleep");
+        child.env_remove("GEMRELAY_SHELL_PROCESS_PID_FILE");
         let child = child.spawn().unwrap();
         std::fs::write(
-            std::env::var_os("GEMLATCH_SHELL_PROCESS_PID_FILE").unwrap(),
+            std::env::var_os("GEMRELAY_SHELL_PROCESS_PID_FILE").unwrap(),
             child.id().to_string(),
         )
         .unwrap();
@@ -56,7 +56,7 @@ fn fixture_process() {
     if mode != "sleep" {
         return;
     }
-    if let Some(path) = std::env::var_os("GEMLATCH_SHELL_PROCESS_PID_FILE") {
+    if let Some(path) = std::env::var_os("GEMRELAY_SHELL_PROCESS_PID_FILE") {
         std::fs::write(path, std::process::id().to_string()).unwrap();
     }
     println!("ready 中文");
@@ -88,7 +88,7 @@ async fn dropping_future_via_task_abort_kills_descendant_tree() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("child.pid");
     let mut command = fixture_command("tree");
-    command.env("GEMLATCH_SHELL_PROCESS_PID_FILE", &pid_file);
+    command.env("GEMRELAY_SHELL_PROCESS_PID_FILE", &pid_file);
     let task = tokio::spawn(process::run(
         command,
         30_000,
@@ -119,7 +119,7 @@ async fn timeout_covers_inherited_pipes_after_immediate_parent_exits() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("descendant.pid");
     let mut command = fixture_command("tree_exit");
-    command.env("GEMLATCH_SHELL_PROCESS_PID_FILE", &pid_file);
+    command.env("GEMRELAY_SHELL_PROCESS_PID_FILE", &pid_file);
     let result = process::run(command, 1000, 65536, CancellationToken::new())
         .await
         .unwrap();

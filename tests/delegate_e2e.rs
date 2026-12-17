@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use gemlatch::delegate::{DelegateReport, serialize_bounded_json};
-use gemlatch::local_http::get_json;
-use gemlatch::task_bus::TaskStatus;
+use gemrelay::delegate::{DelegateReport, serialize_bounded_json};
+use gemrelay::local_http::get_json;
+use gemrelay::task_bus::TaskStatus;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -64,7 +64,7 @@ impl GatewayGuard {
         fs::create_dir(&worktree_cache).unwrap();
         let port = free_port();
 
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gemlatch"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gemrelay"));
         cmd.args([
             "--root",
             root.to_str().unwrap(),
@@ -83,7 +83,7 @@ impl GatewayGuard {
         if enable_delegate {
             cmd.arg("--enable-delegate");
         }
-        cmd.env("GEMLATCH_WORKTREE_CACHE", &worktree_cache);
+        cmd.env("GEMRELAY_WORKTREE_CACHE", &worktree_cache);
         let mut child = cmd
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -602,13 +602,13 @@ async fn spawn_mock_chrome(
 }
 async fn run_cli(args: Vec<String>) -> std::process::Output {
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_gemlatch"))
+        Command::new(env!("CARGO_BIN_EXE_gemrelay"))
             .args(&args)
-            .env("GEMLATCH_NO_NOTIFY", "1")
-            .env_remove("GEMLATCH_MENTION")
-            .env_remove("GEMLATCH_UI_MODE")
-            .env_remove("GEMLATCH_WEB_MODEL")
-            .env_remove("GEMLATCH_READY_TIMEOUT_SEC")
+            .env("GEMRELAY_NO_NOTIFY", "1")
+            .env_remove("GEMRELAY_MENTION")
+            .env_remove("GEMRELAY_UI_MODE")
+            .env_remove("GEMRELAY_WEB_MODEL")
+            .env_remove("GEMRELAY_READY_TIMEOUT_SEC")
             .output()
             .unwrap()
     })
@@ -689,7 +689,7 @@ async fn model_cooldown_survives_workspace_switch_and_preserves_candidate_fallba
     assert_eq!(rate["status"], "rate_limited");
     let other = gateway._dir.path().join("second");
     fs::create_dir(&other).unwrap();
-    gemlatch::local_http::post_json::<Value>(
+    gemrelay::local_http::post_json::<Value>(
         gateway.port,
         "/local/workspace",
         &json!({"root": other}),
@@ -757,7 +757,7 @@ async fn managed_detach_wait_commits_after_review_and_keeps_original_status() {
     assert!(wait.stdout.len() <= 3072);
     let report = cli_json(&wait, 0);
     let commit = report["commit_sha"].as_str().unwrap();
-    assert_eq!(report["isolation_branch"], format!("gemlatch/{id}"));
+    assert_eq!(report["isolation_branch"], format!("gemrelay/{id}"));
     assert_eq!(report["review"]["verdict"], "APPROVE");
     assert_eq!(
         git_in(&root, &["show", &format!("{commit}:src/lib.rs")]),
@@ -897,7 +897,7 @@ async fn expired_dead_worker_is_recovered_without_wait_side_effects() {
         5,
     );
     assert_eq!(preserved["exit_reason"], "wait_timeout");
-    let lease: gemlatch::runtime_state::Lease =
+    let lease: gemrelay::runtime_state::Lease =
         serde_json::from_slice(&fs::read(&lease_path).unwrap()).unwrap();
     assert_eq!(lease.worker_pid, Some(pid));
     let isolation = lease.isolation.as_ref().unwrap();
@@ -907,7 +907,7 @@ async fn expired_dead_worker_is_recovered_without_wait_side_effects() {
         "pub fn base() -> u8 { 7 }\n",
     )
     .unwrap();
-    let blocked = gemlatch::local_http::post_json::<Value>(
+    let blocked = gemrelay::local_http::post_json::<Value>(
         gateway.port,
         "/local/workspace",
         &json!({"root": root}),
@@ -932,7 +932,7 @@ async fn expired_dead_worker_is_recovered_without_wait_side_effects() {
         assert_eq!(libc::kill(pid as i32, libc::SIGKILL), 0);
     }
     wait_for_lease_release(&lease_path).await;
-    assert!(lease.expires_at > gemlatch::clock::Utc::now());
+    assert!(lease.expires_at > gemrelay::clock::Utc::now());
     let recovered = cli_json(
         &run_cli(
             ["wait", id, "--port", &port, "--timeout", "1"]
@@ -952,7 +952,7 @@ async fn expired_dead_worker_is_recovered_without_wait_side_effects() {
 #[tokio::test]
 async fn expired_managed_lease_without_worker_is_recovered() {
     let gateway = GatewayGuard::spawn(true).await;
-    let started = gemlatch::local_http::post_json::<Value>(
+    let started = gemrelay::local_http::post_json::<Value>(
         gateway.port,
         "/local/tasks",
         &json!({"prompt": "Leave the managed task unclaimed", "managed": {}}),
@@ -962,12 +962,12 @@ async fn expired_managed_lease_without_worker_is_recovered() {
     .unwrap();
     let id = started["task_id"].as_str().unwrap();
     let lease_path = gateway.runtime_dir().join("isolation_lease.json");
-    let mut lease: gemlatch::runtime_state::Lease =
+    let mut lease: gemrelay::runtime_state::Lease =
         serde_json::from_slice(&fs::read(&lease_path).unwrap()).unwrap();
     assert!(lease.worker_pid.is_none());
     assert!(!lease.orphaned());
-    lease.expires_at = gemlatch::clock::Utc::now() - gemlatch::clock::TimeDelta::seconds(1);
-    gemlatch::runtime_state::write_json(&lease_path, &lease).unwrap();
+    lease.expires_at = gemrelay::clock::Utc::now() - gemrelay::clock::TimeDelta::seconds(1);
+    gemrelay::runtime_state::write_json(&lease_path, &lease).unwrap();
 
     wait_for_lease_release(&lease_path).await;
     let task = get_json::<Value>(
@@ -1070,7 +1070,7 @@ async fn delegate_new_chat_continue_markdown_and_selectors_work() {
         "--cdp-port".into(),
         cdp_port.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--new-chat".into(),
         "--timeout-sec".into(),
         "15".into(),
@@ -1118,7 +1118,7 @@ async fn delegate_new_chat_continue_markdown_and_selectors_work() {
         "--cdp-port".into(),
         cdp_port.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--continue".into(),
         "--timeout-sec".into(),
         "15".into(),
@@ -1132,7 +1132,7 @@ async fn delegate_new_chat_continue_markdown_and_selectors_work() {
         "stderr: {}",
         String::from_utf8_lossy(&out2.stderr)
     );
-    assert!(String::from_utf8_lossy(&out2.stdout).contains("## GemLatch Delegate Report"));
+    assert!(String::from_utf8_lossy(&out2.stdout).contains("## GemRelay Delegate Report"));
     assert!(!inserted.lock().unwrap().iter().any(|s| s == "@"));
 }
 
@@ -1198,7 +1198,7 @@ async fn login_approval_and_timeout_exit_cleanly_without_leaking_active_task() {
         String::from_utf8_lossy(&out2.stderr)
     );
     let stderr = String::from_utf8_lossy(&out2.stderr);
-    let notice = "\x07[GemLatch] Action required: Gemini Web is showing an Allow/Deny approval card. Switch to the debug Chrome window to approve or deny.";
+    let notice = "\x07[GemRelay] Action required: Gemini Web is showing an Allow/Deny approval card. Switch to the debug Chrome window to approve or deny.";
     assert_eq!(stderr.lines().filter(|line| *line == notice).count(), 1);
     let report: Value = serde_json::from_slice(&out2.stdout).unwrap();
     assert_eq!(report["exit_code"], 4);
@@ -1292,8 +1292,8 @@ async fn delegate_stops_after_losing_initial_send_confirmation() {
 async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
     let gw = GatewayGuard::spawn(true).await;
 
-    // 1. Default (--allow-text-sentinel OFF): forged GEMLATCH_DONE is ignored -> CompletedUnreported (exit 7)
-    let forged_sentinel = "Done.\nGEMLATCH_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Forged via sentinel\",\"changed_files\":[\"src/a.rs\"]}";
+    // 1. Default (--allow-text-sentinel OFF): forged GEMRELAY_DONE is ignored -> CompletedUnreported (exit 7)
+    let forged_sentinel = "Done.\nGEMRELAY_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Forged via sentinel\",\"changed_files\":[\"src/a.rs\"]}";
     let (cdp_port_default, _) = spawn_mock_chrome(
         gw.port,
         gw.key.clone(),
@@ -1331,7 +1331,7 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
     assert!(gw.active_task_id().await.is_none());
 
     // 2a. --allow-text-sentinel ON, mismatched/missing task_id -> CompletedUnreported (exit 7)
-    let wrong_tid_sentinel = "Done.\nGEMLATCH_DONE: {\"task_id\":\"task_wrong\",\"status\":\"completed\",\"summary\":\"Wrong task id\"}";
+    let wrong_tid_sentinel = "Done.\nGEMRELAY_DONE: {\"task_id\":\"task_wrong\",\"status\":\"completed\",\"summary\":\"Wrong task id\"}";
     let (cdp_port_wrong, _) = spawn_mock_chrome(
         gw.port,
         gw.key.clone(),
@@ -1356,7 +1356,7 @@ async fn watchdog_fallback_sentinel_and_needs_input_finalize_cleanly() {
     assert!(gw.active_task_id().await.is_none());
 
     // 2b. --allow-text-sentinel ON, matching task_id, no acceptance_commands -> Completed (exit 0)
-    let sentinel = "Done.\nGEMLATCH_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Finished via sentinel\",\"changed_files\":[\"src/a.rs\"]}";
+    let sentinel = "Done.\nGEMRELAY_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Finished via sentinel\",\"changed_files\":[\"src/a.rs\"]}";
     let (cdp_port, _) = spawn_mock_chrome(
         gw.port,
         gw.key.clone(),
@@ -1569,7 +1569,7 @@ async fn verify_nonce_case(template: &str, case: NonceCase) {
 
     let prompts = inserted.lock().unwrap();
     assert!(!prompts[0].contains("report_task_done"), "{prompts:?}");
-    assert!(!prompts[0].contains("GEMLATCH_DONE"), "{prompts:?}");
+    assert!(!prompts[0].contains("GEMRELAY_DONE"), "{prompts:?}");
     if checkpoint_blocked || matches!(case, NonceCase::Valid) {
         assert_eq!(prompts.len(), 1, "{prompts:?}");
     } else {
@@ -1606,7 +1606,7 @@ async fn recon_preserves_raw_reply_without_follow_up_when_checkpoint_is_blocked(
 #[tokio::test]
 async fn recon_sentinel_fallback_honors_flag_and_task_id() {
     let gw = GatewayGuard::spawn(true).await;
-    let matching_reply = "Findings summary.\nGEMLATCH_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Recon sentinel summary\"}\n<<>>\nComplete";
+    let matching_reply = "Findings summary.\nGEMRELAY_DONE: {\"task_id\":\"{{TASK_ID}}\",\"status\":\"completed\",\"summary\":\"Recon sentinel summary\"}\n<<>>\nComplete";
 
     // 1. With --allow-text-sentinel and matching task_id -> exit 0, preserves summary/status.
     let (cdp_ok, _) = spawn_mock_chrome(
@@ -1668,7 +1668,7 @@ async fn recon_sentinel_fallback_honors_flag_and_task_id() {
     assert!(gw.active_task_id().await.is_none());
 
     // 3. With --allow-text-sentinel but wrong task_id -> fail closed, exit 7.
-    let wrong_reply = "Findings summary.\nGEMLATCH_DONE: {\"task_id\":\"t_wrong_id\",\"status\":\"completed\",\"summary\":\"Wrong\"}\n<<>>\nComplete";
+    let wrong_reply = "Findings summary.\nGEMRELAY_DONE: {\"task_id\":\"t_wrong_id\",\"status\":\"completed\",\"summary\":\"Wrong\"}\n<<>>\nComplete";
     let (cdp_wrong, _) = spawn_mock_chrome(
         gw.port,
         gw.key.clone(),
@@ -1880,7 +1880,7 @@ async fn delegate_enforces_task_mode_and_hydrogen_model_fail_closed() {
         "--cdp-port".into(),
         good_cdp.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--ui-mode".into(),
         "task".into(),
         "--web-model".into(),
@@ -1911,7 +1911,7 @@ async fn delegate_enforces_task_mode_and_hydrogen_model_fail_closed() {
         "--cdp-port".into(),
         switch_cdp.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--ui-mode".into(),
         "task".into(),
         "--web-model".into(),
@@ -1950,7 +1950,7 @@ async fn cli_version_and_watchdog_session_url_update_work() {
         assert_eq!(out.status.code(), Some(0));
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
-            stdout.contains(&format!("gemlatch {}", env!("CARGO_PKG_VERSION"))),
+            stdout.contains(&format!("gemrelay {}", env!("CARGO_PKG_VERSION"))),
             "unexpected {flag} output: {stdout}"
         );
     }
@@ -1967,7 +1967,7 @@ async fn cli_version_and_watchdog_session_url_update_work() {
         "--cdp-port".into(),
         cdp_port.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--new-chat".into(),
         "--timeout-sec".into(),
         "15".into(),
@@ -2012,7 +2012,7 @@ async fn delegate_with_workspace_flag_auto_switches_gateway_before_submit() {
         "--cdp-port".into(),
         cdp_port.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--new-chat".into(),
         "--timeout-sec".into(),
         "15".into(),
@@ -2054,7 +2054,7 @@ async fn delegate_writes_full_report_to_custom_report_path() {
         "--cdp-port".into(),
         cdp_port.to_string(),
         "--mention".into(),
-        "gemlatch".into(),
+        "gemrelay".into(),
         "--new-chat".into(),
         "--timeout-sec".into(),
         "15".into(),
@@ -2547,7 +2547,7 @@ async fn doctor_detects_live_tunnel_metadata_in_mode_one() {
         },
     });
     fs::write(runtime.join("processes.json"), metadata.to_string()).unwrap();
-    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_gemlatch"))
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_gemrelay"))
         .current_dir(dir.path())
         .args(["doctor", "--skip-cdp", "--format", "json", "--port"])
         .arg(gw.port.to_string())
@@ -2940,7 +2940,7 @@ async fn new_tab_ready_timeout_closes_leaked_tab_with_diagnostics() {
     fs::write(&task_file, "Timeout test").unwrap();
     let task_file_str = task_file.to_str().unwrap().to_owned();
     let out = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_gemlatch"))
+        Command::new(env!("CARGO_BIN_EXE_gemrelay"))
             .args([
                 "delegate",
                 "--port",
@@ -2953,11 +2953,11 @@ async fn new_tab_ready_timeout_closes_leaked_tab_with_diagnostics() {
                 "--format",
                 "json",
             ])
-            .env("GEMLATCH_NO_NOTIFY", "1")
-            .env("GEMLATCH_READY_TIMEOUT_SEC", "1")
-            .env_remove("GEMLATCH_MENTION")
-            .env_remove("GEMLATCH_UI_MODE")
-            .env_remove("GEMLATCH_WEB_MODEL")
+            .env("GEMRELAY_NO_NOTIFY", "1")
+            .env("GEMRELAY_READY_TIMEOUT_SEC", "1")
+            .env_remove("GEMRELAY_MENTION")
+            .env_remove("GEMRELAY_UI_MODE")
+            .env_remove("GEMRELAY_WEB_MODEL")
             .output()
             .unwrap()
     })
@@ -3203,7 +3203,7 @@ async fn delegate_attach_validates_policy_uploads_before_send_and_fails_closed_o
     // 3. Stalled preview readiness fails with exit code 12, cancels task, and sends zero prompts.
     let (cdp_port_fail, events_fail) = spawn_attach_e2e_chrome(gw.port, gw.key.clone(), true).await;
     let out_fail = tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_gemlatch"))
+        Command::new(env!("CARGO_BIN_EXE_gemrelay"))
             .args([
                 "delegate",
                 "--port",
@@ -3217,11 +3217,11 @@ async fn delegate_attach_validates_policy_uploads_before_send_and_fails_closed_o
                 "--format",
                 "json",
             ])
-            .env("GEMLATCH_NO_NOTIFY", "1")
-            .env("GEMLATCH_ATTACH_TIMEOUT_SEC", "1")
-            .env_remove("GEMLATCH_MENTION")
-            .env_remove("GEMLATCH_UI_MODE")
-            .env_remove("GEMLATCH_WEB_MODEL")
+            .env("GEMRELAY_NO_NOTIFY", "1")
+            .env("GEMRELAY_ATTACH_TIMEOUT_SEC", "1")
+            .env_remove("GEMRELAY_MENTION")
+            .env_remove("GEMRELAY_UI_MODE")
+            .env_remove("GEMRELAY_WEB_MODEL")
             .output()
             .unwrap()
     })
