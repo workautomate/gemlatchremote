@@ -1,5 +1,11 @@
 # Changelog / 更新说明
 
+## 0.10.1 (2026-12-17)
+
+- **Windows Setup Studio Chrome Profile & Cloudflared Service Fixes / Windows Setup Studio 专用 Chrome 目录与 Cloudflared 服务检测修复（PR #53）**:
+  - **Windows Env-Var Expansion & Profile Dir Handling / Windows 环境变量展开与 Profile 目录权限修复**: Extended `expand_tilde` to expand Windows `%VAR%` (`%LOCALAPPDATA%`, `%USERPROFILE%`, etc.), `$HOME`/`${HOME}`, and surrounding quotes; filtered empty `LOCALAPPDATA` in `default_profile_dir()` / `default_log_dir()` with fallback to `%USERPROFILE%\AppData\Local` and temp dir; skipped `create_dir_all` when `profile_dir` already exists and added full resolved path + permission hints on `Access is denied`. / 扩展 `expand_tilde` 支持展开 Windows `%VAR%`、`$HOME`/`${HOME}` 与外层引号；`default_profile_dir()` / `default_log_dir()` 过滤空 `LOCALAPPDATA` 并安全降级；目录已存在时跳过 `create_dir_all`，权限拒绝时返回完整解析路径与排查提示。
+  - **Cloudflared Windows Service & Extended Path Detection / Cloudflared Windows 服务与扩展路径检测**: Added `detect_cloudflared()` querying Windows SCM (`sc.exe qc Cloudflared` and `sc.exe query Cloudflared` with `CREATE_NO_WINDOW`) to detect installed/running `Cloudflared` services and extract only the executable path from `BINARY_PATH_NAME` (stripping `--token` arguments), plus checks alongside `gemrelay.exe`, WinGet, Scoop, Chocolatey, and `%LOCALAPPDATA%\cloudflared`. Updated Setup Studio UI to display `服务运行中` / `服务已安装` / `已检测到` with path tooltip. / 新增 `detect_cloudflared()`，在 Windows 下以无弹窗方式查询 `Cloudflared` 服务安装与运行状态，从 `BINARY_PATH_NAME` 中安全提取可执行文件路径（剥离 `--token` 等参数），并补充检测同目录、WinGet、Scoop、Chocolatey 与 `%LOCALAPPDATA%\cloudflared`；Setup Studio 状态栏同步展示服务运行/安装状态与路径提示。
+
 ## 0.10.0 (2026-12-17)
 
 - **3-Phase Performance Optimization Suite / 三阶段全链路性能优化套件（PR #51）**:
