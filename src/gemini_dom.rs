@@ -402,6 +402,108 @@ pub(crate) async fn probe_unblocked_page(
     Ok(probe)
 }
 
+const CLEAN_NODE_TEXT_HELPER: &str = r#"const extractCleanText = (el) => {
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    const junkSel = [
+        'mat-icon',
+        '.google-symbols',
+        '.material-icons',
+        '.material-symbols-outlined',
+        '.material-symbols-rounded',
+        'button',
+        '[role="button"]',
+        'message-actions',
+        'response-footer',
+        'action-bar',
+        'feedback-buttons',
+        'suggested-prompts',
+        'prompt-suggestions',
+        '.prompt-suggestions',
+        '.suggested-prompts',
+        '[data-test-id*="feedback"]',
+        '[data-test-id*="action"]',
+        '[data-test-id*="suggestion"]',
+        'script',
+        'style',
+        'svg'
+    ].join(',');
+    try {
+        for (const n of clone.querySelectorAll(junkSel)) n.remove();
+    } catch (_) {}
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;visibility:hidden;pointer-events:none;';
+    host.appendChild(clone);
+    try {
+        document.body.appendChild(host);
+        return (clone.innerText || clone.textContent || '').trim();
+    } catch (_) {
+        return (clone.textContent || '').trim();
+    } finally {
+        host.remove();
+    }
+};"#;
+
+const CLEAN_BUTTON_LABEL_HELPER: &str = r#"const buttonLabel = (el) => {
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    try {
+        for (const n of clone.querySelectorAll('mat-icon, .google-symbols, .material-icons, .material-symbols-outlined, .material-symbols-rounded, svg')) {
+            n.remove();
+        }
+    } catch (_) {}
+    const raw = clone.innerText || clone.textContent || el.getAttribute('aria-label') || '';
+    return raw.replace(/\s+/g, ' ').trim().toLowerCase();
+};"#;
+
+fn is_material_icon_ligature_line(line: &str) -> bool {
+    matches!(
+        line.trim(),
+        "prompt_suggestion"
+            | "thumb_up"
+            | "thumb_down"
+            | "thumb_up_off_alt"
+            | "thumb_down_off_alt"
+            | "content_copy"
+            | "more_vert"
+            | "volume_up"
+            | "share"
+            | "open_in_new"
+            | "expand_more"
+            | "expand_less"
+            | "keyboard_arrow_down"
+            | "keyboard_arrow_up"
+            | "refresh"
+            | "replay"
+            | "download"
+            | "flag"
+    )
+}
+
+pub(crate) fn clean_extracted_reply_text(raw: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut consecutive_blank = 0usize;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if is_material_icon_ligature_line(trimmed) {
+            continue;
+        }
+        if trimmed.is_empty() {
+            consecutive_blank += 1;
+            if consecutive_blank <= 1 && !lines.is_empty() {
+                lines.push("");
+            }
+        } else {
+            consecutive_blank = 0;
+            lines.push(line.trim_end());
+        }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
 pub async fn read_last_reply(
     cdp: &CdpClient,
     selectors: &DomSelectors,
@@ -411,15 +513,16 @@ pub async fn read_last_reply(
     let script = format!(
         r#"(() => {{
             {VISIBILITY_HELPER}
+            {CLEAN_NODE_TEXT_HELPER}
             for (const q of {sel_json}) {{
                 const nodes = Array.from(document.querySelectorAll(q)).filter(isVis);
-                if (nodes.length > 0) return nodes[nodes.length - 1].innerText || '';
+                if (nodes.length > 0) return extractCleanText(nodes[nodes.length - 1]);
             }}
             return '';
         }})()"#
     );
     let val = cdp.eval_json(&script).await?;
-    Ok(val.as_str().unwrap_or("").to_owned())
+    Ok(clean_extracted_reply_text(val.as_str().unwrap_or("")))
 }
 
 pub async fn send_prompt(
@@ -1596,14 +1699,20 @@ pub async fn activate_web_tool(
                 const r = el.getBoundingClientRect();
                 return r.width > 4 && r.height > 4;
             }};
-            const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            {CLEAN_BUTTON_LABEL_HELPER}
             const candidates = document.querySelectorAll('button, toolbox-drawer-item, [role="button"], [role="menuitem"]');
             for (const el of candidates) {{
                 if (!isVisible(el)) continue;
-                const txt = norm(el.innerText || el.textContent || el.getAttribute('aria-label'));
-                if (!txt || txt.length > 80) continue;
-                if (tokens.some(t => txt === t || txt.startsWith(t))) {{
-                    const pressed = el.getAttribute('aria-pressed') === 'true' || el.classList.contains('is-selected') || el.classList.contains('selected');
+                const txt = buttonLabel(el);
+                const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                if ((!txt || txt.length > 80) && (!aria || aria.length > 80)) continue;
+                const matched = tokens.some(t =>
+                    txt === t || txt.startsWith(t) || aria === t || aria.startsWith(t)
+                );
+                if (matched) {{
+                    const pressed = el.getAttribute('aria-pressed') === 'true'
+                        || el.classList.contains('is-selected')
+                        || el.classList.contains('selected');
                     if (pressed) return 'already';
                     el.click();
                     return 'clicked';
@@ -1620,15 +1729,116 @@ pub async fn activate_web_tool(
         return Ok(true);
     }
 
-    // Step 2: open "Upload & tools" / Tools drawer and click matching drawer item.
-    let open_drawer_js = format!(
+    let pick_drawer_js = format!(
         r#"(() => {{
-            const sels = {upload_json}.concat([
+            const tokens = {tokens_json};
+            const isVisible = (el) => {{
+                if (!el) return false;
+                const s = window.getComputedStyle(el);
+                if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4;
+            }};
+            {CLEAN_BUTTON_LABEL_HELPER}
+            const sels = [
+                'toolbox-drawer-item button',
+                'toolbox-drawer-item',
+                '.cdk-overlay-container gem-menu-item',
+                '.cdk-overlay-container [role="menuitem"]',
+                '.cdk-overlay-container [role="menuitemcheckbox"]',
+                '.cdk-overlay-container button',
+                'gem-menu-item',
+                '[role="menuitem"]',
+                '[role="menuitemcheckbox"]',
+                'button'
+            ];
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const el of els) {{
+                    if (!isVisible(el)) continue;
+                    const txt = buttonLabel(el);
+                    const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    if ((!txt || txt.length > 100) && (!aria || aria.length > 100)) continue;
+                    const matched = tokens.some(t =>
+                        txt === t || txt.startsWith(t) || txt.includes(t)
+                        || aria === t || aria.startsWith(t) || aria.includes(t)
+                    );
+                    if (matched) {{
+                        el.click();
+                        return true;
+                    }}
+                }}
+            }}
+            return false;
+        }})()"#
+    );
+
+    // Step 2a: open dedicated "Tools" drawer FIRST (not the "+" Upload files button!).
+    let open_tools_drawer_js = format!(
+        r#"(() => {{
+            const isVisible = (el) => {{
+                if (!el) return false;
+                const s = window.getComputedStyle(el);
+                if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4;
+            }};
+            {CLEAN_BUTTON_LABEL_HELPER}
+            const sels = [
+                'toolbox-drawer button',
+                'button.toolbox-drawer-button',
+                'button[data-test-id*="toolbox"]',
                 'button[aria-label*="Tools"]',
                 'button[aria-label*="tools"]',
-                'button[aria-label*="工具"]',
-                'toolbox-drawer button'
-            ]);
+                'button[aria-label*="工具"]'
+            ];
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const el of els) {{
+                    if (isVisible(el)) {{
+                        el.click();
+                        return true;
+                    }}
+                }}
+            }}
+            for (const el of document.querySelectorAll('button, [role="button"]')) {{
+                if (!isVisible(el)) continue;
+                const lbl = buttonLabel(el);
+                if (lbl === 'tools' || lbl === '工具' || lbl === '工具箱') {{
+                    el.click();
+                    return true;
+                }}
+            }}
+            return false;
+        }})()"#
+    );
+    let tools_opened = cdp
+        .eval_json(&open_tools_drawer_js)
+        .await?
+        .as_bool()
+        .unwrap_or(false);
+    if tools_opened {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let picked = cdp
+            .eval_json(&pick_drawer_js)
+            .await?
+            .as_bool()
+            .unwrap_or(false);
+        if picked {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            return Ok(true);
+        }
+        let _ = cdp.press_key("Escape", "Escape", 27).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Step 2b: fallback to the "+" upload/tools menu only if the dedicated Tools drawer
+    // was absent or did not contain the requested tool.
+    let open_upload_drawer_js = format!(
+        r#"(() => {{
+            const sels = {upload_json};
             const isVisible = (el) => {{
                 if (!el) return false;
                 const s = window.getComputedStyle(el);
@@ -1649,52 +1859,16 @@ pub async fn activate_web_tool(
             return false;
         }})()"#
     );
-    let opened = cdp
-        .eval_json(&open_drawer_js)
+    let upload_opened = cdp
+        .eval_json(&open_upload_drawer_js)
         .await?
         .as_bool()
         .unwrap_or(false);
-    if !opened {
+    if !upload_opened {
         return Ok(false);
     }
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let pick_drawer_js = format!(
-        r#"(() => {{
-            const tokens = {tokens_json};
-            const isVisible = (el) => {{
-                if (!el) return false;
-                const s = window.getComputedStyle(el);
-                if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
-                const r = el.getBoundingClientRect();
-                return r.width > 4 && r.height > 4;
-            }};
-            const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-            const sels = [
-                'toolbox-drawer-item',
-                '.cdk-overlay-container gem-menu-item',
-                '.cdk-overlay-container [role="menuitem"]',
-                '.cdk-overlay-container button',
-                'gem-menu-item',
-                '[role="menuitem"]',
-                'button'
-            ];
-            for (const sel of sels) {{
-                let els = [];
-                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
-                for (const el of els) {{
-                    if (!isVisible(el)) continue;
-                    const txt = norm(el.innerText || el.textContent || el.getAttribute('aria-label'));
-                    if (!txt || txt.length > 100) continue;
-                    if (tokens.some(t => txt === t || txt.startsWith(t) || txt.includes(t))) {{
-                        el.click();
-                        return true;
-                    }}
-                }}
-            }}
-            return false;
-        }})()"#
-    );
     let picked = cdp
         .eval_json(&pick_drawer_js)
         .await?
@@ -1711,86 +1885,95 @@ pub async fn activate_web_tool(
 /// Click the Gemini Deep Research plan confirmation button ("Start research" / "开始研究")
 /// if currently visible and enabled. Returns `Ok(true)` when clicked.
 pub async fn click_start_research_plan(cdp: &CdpClient) -> Result<bool, DomError> {
-    let js = r#"(() => {
-        const isVisible = (el) => {
+    let js = format!(
+        r#"(() => {{
+        const isVisible = (el) => {{
             if (!el) return false;
             const s = window.getComputedStyle(el);
             if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
             const r = el.getBoundingClientRect();
             return r.width > 10 && r.height > 10;
-        };
+        }};
         const isDisabled = (el) =>
             Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true');
-        const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        {CLEAN_BUTTON_LABEL_HELPER}
         const exactTokens = ['start research', '开始研究', '開始研究'];
 
-        const byTestId = document.querySelectorAll('button[data-test-id="confirm-button"]');
-        for (const el of byTestId) {
+        const byTestId = document.querySelectorAll('button[data-test-id="confirm-button"], button[data-test-id*="start-research"]');
+        for (const el of byTestId) {{
             if (!isVisible(el) || isDisabled(el)) continue;
-            el.scrollIntoView({ block: 'center', inline: 'center' });
+            el.scrollIntoView({{ block: 'center', inline: 'center' }});
             el.click();
             return true;
-        }
+        }}
         const buttons = document.querySelectorAll('button, [role="button"]');
-        for (const el of buttons) {
+        for (const el of buttons) {{
             if (!isVisible(el) || isDisabled(el)) continue;
             if (el.closest('pre, code')) continue;
-            const txt = norm(el.innerText || el.textContent || el.getAttribute('aria-label'));
-            if (exactTokens.includes(txt)) {
-                el.scrollIntoView({ block: 'center', inline: 'center' });
+            const txt = buttonLabel(el);
+            const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (exactTokens.some(t => txt === t || txt.endsWith(' ' + t) || aria === t)) {{
+                el.scrollIntoView({{ block: 'center', inline: 'center' }});
                 el.click();
                 return true;
-            }
-        }
+            }}
+        }}
         return false;
-    })()"#;
-    Ok(cdp.eval_json(js).await?.as_bool().unwrap_or(false))
+    }})()"#
+    );
+    Ok(cdp.eval_json(&js).await?.as_bool().unwrap_or(false))
 }
 
 /// Read the final Deep Research report text, checking dedicated Deep Research
-/// immersive/report containers first before falling back to `read_last_reply`.
+/// markdown/prose containers first before falling back to outer panels or `read_last_reply`.
 pub async fn read_deep_research_report(
     cdp: &CdpClient,
     selectors: &DomSelectors,
 ) -> Result<String, DomError> {
-    let js = r#"(() => {
-        const sels = [
+    let js = format!(
+        r#"(() => {{
+        const markdownSels = [
             'deep-research-immersive-panel .markdown',
-            'deep-research-immersive-panel',
             'extended-response-panel .markdown',
-            'extended-response-panel',
             '[data-test-id*="deep-research"] .markdown',
             'structured-content-container .markdown',
             'message-content .markdown'
         ];
-        const isVisible = (el) => {
+        const fallbackSels = [
+            'deep-research-immersive-panel',
+            'extended-response-panel'
+        ];
+        const isVisible = (el) => {{
             if (!el) return false;
             const s = window.getComputedStyle(el);
             if (s.display === 'none' || s.visibility === 'hidden') return false;
             const r = el.getBoundingClientRect();
             return r.width > 20 && r.height > 20;
-        };
-        let best = '';
-        for (const sel of sels) {
-            let els = [];
-            try { els = Array.from(document.querySelectorAll(sel)); } catch (_) {}
-            for (const el of els) {
-                if (!isVisible(el)) continue;
-                const txt = (el.innerText || '').trim();
-                if (txt.length > best.length) {
-                    best = txt;
-                }
-            }
-        }
-        return best;
-    })()"#;
-    let dedicated = cdp
-        .eval_json(js)
-        .await?
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
+        }};
+        {CLEAN_NODE_TEXT_HELPER}
+        const pickBest = (sels) => {{
+            let best = '';
+            for (const sel of sels) {{
+                let els = [];
+                try {{ els = Array.from(document.querySelectorAll(sel)); }} catch (_) {{}}
+                for (const el of els) {{
+                    if (!isVisible(el)) continue;
+                    const txt = extractCleanText(el);
+                    if (txt.length > best.length) {{
+                        best = txt;
+                    }}
+                }}
+            }}
+            return best;
+        }};
+        const md = pickBest(markdownSels);
+        if (md) return md;
+        return pickBest(fallbackSels);
+    }})()"#
+    );
+    let dedicated = clean_extracted_reply_text(
+        cdp.eval_json(&js).await?.as_str().unwrap_or(""),
+    );
     let standard = read_last_reply(cdp, selectors).await.unwrap_or_default();
     if dedicated.len() >= standard.len() && !dedicated.is_empty() {
         Ok(dedicated)
@@ -2104,5 +2287,14 @@ attachment_preview = [".my-preview"]
             Some(WebToolKind::CreateImage)
         );
         assert_eq!(WebToolKind::parse("unknown"), None);
+    }
+
+    #[test]
+    fn clean_extracted_reply_text_strips_material_icon_ligatures_only() {
+        let raw = "  \n# Report Title\n\nBody paragraph mentioning thumb_up in prose.\n\nprompt_suggestion\nthumb_up\nthumb_down\ncontent_copy\nmore_vert\n\n\n## Section 2\nDone.\n  ";
+        assert_eq!(
+            clean_extracted_reply_text(raw),
+            "# Report Title\n\nBody paragraph mentioning thumb_up in prose.\n\n## Section 2\nDone."
+        );
     }
 }
