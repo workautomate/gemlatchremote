@@ -406,6 +406,13 @@ async fn open_web_tool_session(
     match activate_web_tool(&cdp, &selectors, tool).await {
         Ok(true) => {}
         Ok(false) => {
+            if tool == WebToolKind::DeepResearch {
+                let _ = close_tab(cdp_port, &target.id, Duration::from_secs(2)).await;
+                return Err(
+                    "Deep Research tool control was not found in Gemini Web UI; ensure the account has Deep Research access and the Tools drawer is visible"
+                        .to_owned(),
+                );
+            }
             eprintln!(
                 "gemrelay: warning: '{}' tool control not found in Gemini UI; continuing with prompt",
                 tool.as_str()

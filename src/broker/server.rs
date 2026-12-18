@@ -1385,6 +1385,14 @@ async fn setup_session_on_tab(
         match activate_web_tool(&cdp, &state.selectors, tool).await {
             Ok(true) => {}
             Ok(false) => {
+                if tool == WebToolKind::DeepResearch {
+                    return Err(broker_err(
+                        StatusCode::BAD_GATEWAY,
+                        "web_tool_not_found",
+                        "Deep Research tool control was not found in Gemini Web UI; ensure the account has Deep Research access and the Tools drawer is visible",
+                        None,
+                    ));
+                }
                 eprintln!(
                     "gemrelay broker WARNING: web_tool '{}' control not found in Gemini UI; continuing with prompt",
                     tool.as_str()
