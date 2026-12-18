@@ -522,7 +522,12 @@ pub async fn read_last_reply(
         }})()"#
     );
     let val = cdp.eval_json(&script).await?;
-    Ok(clean_extracted_reply_text(val.as_str().unwrap_or("")))
+    let raw = val.as_str().unwrap_or("");
+    let mut cleaned = clean_extracted_reply_text(raw);
+    if raw.ends_with('\n') && !cleaned.is_empty() {
+        cleaned.push('\n');
+    }
+    Ok(cleaned)
 }
 
 pub async fn send_prompt(
