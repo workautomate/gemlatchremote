@@ -1,5 +1,16 @@
 # Changelog / 更新说明
 
+## 0.10.2 (2026-12-18)
+
+- **Deep Research Activation, Fail-Fast & Clean Report Extraction / Deep Research 激活、失败快返与正文去噪修复（PR #57）**:
+  - **Tools Drawer First**: Updated `activate_web_tool` in `src/gemini_dom.rs` to open the dedicated Gemini Web **Tools** drawer (`toolbox-drawer`, `button.toolbox-drawer-button`, `aria-label` / icon-stripped `tools` label) before falling back to the `+` upload files menu, and stripped Material icon text when matching tool and "Start research" confirmation buttons. / 优化 `activate_web_tool` 优先点击独立的 **Tools** 抽屉按钮，找不到时才回退 `+` 上传菜单；匹配工具名和「开始研究」按钮时剥离 Material 图标字形文本。
+  - **Fail Fast on Missing Deep Research**: Both remote Broker (`src/broker/server.rs`) and local CDP (`src/web_tools.rs`) now fail fast (`502 web_tool_not_found` / explicit error) if Deep Research cannot be activated instead of silently downgrading to a normal chat prompt. / 当 Deep Research 工具无法激活时，Broker 端与本地 CDP 均直接返回明确错误，不再静默降级为普通对话。
+  - **Clean Report & Reply Extraction**: Prioritized `.markdown` nodes over outer panel containers in `read_deep_research_report` and stripped UI chrome / Material icon ligatures (`prompt_suggestion`, `thumb_up`, etc.) in both `read_deep_research_report` and `read_last_reply`. / 报告提取优先读取 `.markdown` 正文容器，并在报告与常规回复提取中过滤 UI 按钮栏与 Material 图标连字。
+- **Broker Offline Full MCP Fallback / Broker 离线完整 MCP 能力兜底（PR #56）**:
+  - Added `src/broker/mcp_fallback.rs` for Mode A (`/mcp/{hub_key}`) so Gemini Web can complete full MCP `initialize` and `tools/list` (returning the complete 17-tool catalog) even when zero workstations are online or multiple workstations are idle; offline `tools/call` returns structured MCP `isError: true`, and stale fallback sessions receive HTTP `404` once a workstation reconnects so clients automatically re-initialize. / 为 Mode A (`/mcp/{hub_key}`) 新增 Broker 侧离线兜底，无开发机在线时仍可完整响应 `initialize` 与全部 17 个工具的 `tools/list`，离线调用返回结构化错误，开发机上线后返回 `404` 触发客户端自动重建会话。
+- **`gemrelay doctor` Reverse MCP Hub Tunnel Detection / `doctor` 反向 MCP 隧道误报修复（PR #55）**:
+  - Recognized active Reverse MCP Hub connections (`connected_agents > 0`) on the remote Broker so `gemrelay doctor` reports `[PASS]` instead of a false-positive `[WARN] tunnel` and surfaces `agents=<n>` in `remote_broker`. / 当远程 Broker 已有活跃的反向 MCP 连接时不再误报本地公网隧道缺失告警，并在 `remote_broker` 中显示在线 `agents` 数量。
+
 ## 0.10.1 (2026-12-17)
 
 - **Windows Setup Studio Chrome Profile & Cloudflared Service Fixes / Windows Setup Studio 专用 Chrome 目录与 Cloudflared 服务检测修复（PR #53）**:
