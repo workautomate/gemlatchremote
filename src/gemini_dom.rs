@@ -1971,9 +1971,7 @@ pub async fn read_deep_research_report(
         return pickBest(fallbackSels);
     }})()"#
     );
-    let dedicated = clean_extracted_reply_text(
-        cdp.eval_json(&js).await?.as_str().unwrap_or(""),
-    );
+    let dedicated = clean_extracted_reply_text(cdp.eval_json(&js).await?.as_str().unwrap_or(""));
     let standard = read_last_reply(cdp, selectors).await.unwrap_or_default();
     if dedicated.len() >= standard.len() && !dedicated.is_empty() {
         Ok(dedicated)
